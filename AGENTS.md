@@ -135,3 +135,31 @@ renamed to `start`):
 `ClineAgent` leaves `stop` empty (it holds no state between tasks). The runner keeps every agent
 in one registry keyed by name and tracks which one is active, so switching is just a matter of
 stopping the active agent and starting the requested one.
+
+### ADR-011 — Contexts are fresh by default; the agent session is stored and restored opaquely
+
+Each task runs in a **new agent context** by default; the global config can ask for the
+opposite with `keep_context = true`.
+
+Agents may report which session they ran a task in: cline prints a session summary whose `ID`
+line (fallback the `Continue ... --id <id>` line) carries the session id to continue with. The
+`Agent` contract exposes this through three methods around an opaque `SessionHandle`:
+
+- `session()` — the session the agent ran its last task in (the core never interprets it);
+- `clear_session()` — request a cleared (fresh) context, called when an agent starts and the
+  config does not ask to keep the context;
+- `restore_session(handle)` — request continuing that session, called when the handle was
+  stored by the same agent and `keep_context` is set.
+
+The session must survive restarts of the daemon, so the runner stores it at the end of every
+successful task in `$HOME/.config/agent-driver/session.toml` — the *config* directory rather
+than the cache one, because this state must persist and is user-level program state. The file
+is a config fragment carrying the optional `previous_session` field, read at startup and
+merged into the main config (loaded last, so it wins — the layering the `config` crate would
+apply), which lets the program start with everything needed.
+
+For the `cline` adapter, restoring runs the agent with a dedicated `restore_args` template
+(default `["--thinking", "high", "--id", "{session}", "{prompt}"]`) instead of `args`, and the
+session id is parsed from the captured output — so session tracking requires
+`capture_output = true`. A stored session records the agent name that reported it and is only
+restored for that agent; a failing restore is logged and falls back to a fresh context.

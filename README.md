@@ -39,6 +39,10 @@ in the config by a `kind` and implemented by adapters. Example `config.toml`:
 # Quit when no task is left instead of sleeping forever.
 quit = false
 
+# Keep and restore the agent session across tasks instead of starting each task in a new
+# context (see "Context and session restore" below).
+keep_context = false
+
 # Append ending instructions to each task prompt.
 include_verify = true
 include_commit = true
@@ -104,6 +108,22 @@ args = ["--thinking", "low", "{prompt}"]
 When a task requests a different agent, the daemon stops the currently running one and starts
 the requested agent (each agent is started once and reused across tasks). Agents are started
 on the first task and stopped when the program quits. See `AGENTS.md` ADR-010.
+
+## Context and session restore
+
+By default every task runs in a **new agent context**. Some agents report which session they
+ran in — cline prints a session summary with its id and the `cline --id <session-id>` command
+to continue it. The daemon stores that session (opaque to the core) at the end of every task
+in `$HOME/.config/agent-driver/session.toml`, so it survives restarts of the daemon itself.
+
+Setting `keep_context = true` in the main config makes the daemon **restore** that stored
+session instead: the session is merged into the config at startup (as the optional
+`previous_session` field) and handed back to the agent that reported it, which continues that
+session — for the `cline` adapter, through the configurable `restore_args` command template
+with its `{session}` placeholder (default
+`["--thinking", "high", "--id", "{session}", "{prompt}"]`). Session tracking reads the summary
+from the captured agent output, so it requires `capture_output = true`. See `AGENTS.md`
+ADR-011.
 
 ## Logging
 

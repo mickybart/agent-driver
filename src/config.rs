@@ -18,6 +18,8 @@ use std::path::Path;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::core::session::{SessionConfig, StoredSession};
+
 /// Configuration loaded from the TOML config file.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +35,16 @@ pub struct AppConfig {
     /// Append the "git commit the task" ending instruction to each task.
     #[serde(default = "default_true")]
     pub include_commit: bool,
+
+    /// Keep and restore the agent session across tasks instead of starting each task in a new
+    /// context (ADR-011). Default `false`: every task runs in a fresh context.
+    #[serde(default)]
+    pub keep_context: bool,
+
+    /// Session to restore at the next run, merged from the session store at startup
+    /// (ADR-011). Opaque to the core: stored and given back to the agent that reported it.
+    #[serde(default)]
+    pub previous_session: Option<StoredSession>,
 
     /// Adapter providing the work items (ADR-008).
     pub input: AdapterSpec,
@@ -88,6 +100,15 @@ impl AppConfig {
         let content = fs::read_to_string(path).map_err(LoadError::Read)?;
         let config: Self = toml::from_str(&content).map_err(LoadError::Parse)?;
         Ok(config)
+    }
+
+    /// Merge the session config fragment read from the session store into the main config.
+    /// The stored fragment is loaded last, so when it carries a previous session it wins over
+    /// what the main config declares — the layering the `config` crate would apply.
+    pub fn merge_session(&mut self, stored: SessionConfig) {
+        if stored.previous_session.is_some() {
+            self.previous_session = stored.previous_session;
+        }
     }
 }
 
@@ -232,6 +253,60 @@ kind = \"cline\"
         let dir = tempfile::tempdir().unwrap();
         let err = AppConfig::load(&dir.path().join("nope.toml")).unwrap_err();
         assert!(matches!(err, LoadError::Read(_)), "{err}");
+    }
+
+    #[test]
+    fn keep_context_defaults_to_false_and_parses_when_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = AppConfig::load(&write_config(dir.path(), FULL_CONFIG)).unwrap();
+        assert!(!config.keep_context);
+        assert!(config.previous_session.is_none());
+
+        let content = format!("keep_context = true\n{FULL_CONFIG}");
+        let config = AppConfig::load(&write_config(dir.path(), &content)).unwrap();
+        assert!(config.keep_context);
+    }
+
+    #[test]
+    fn previous_session_parses_from_the_session_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = format!(
+            "{FULL_CONFIG}\n\
+             [previous_session]\n\
+             agent = \"default\"\n\
+             id = \"sess-9\"\n"
+        );
+        let config = AppConfig::load(&write_config(dir.path(), &content)).unwrap();
+        let stored = config.previous_session.unwrap();
+        assert_eq!(stored.agent, "default");
+        assert_eq!(stored.id, "sess-9");
+    }
+
+    #[test]
+    fn stored_session_fragment_wins_over_the_main_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = format!(
+            "{FULL_CONFIG}\n\
+             [previous_session]\n\
+             agent = \"default\"\n\
+             id = \"from-main\"\n"
+        );
+        let mut config = AppConfig::load(&write_config(dir.path(), &content)).unwrap();
+
+        // A stored fragment without a session changes nothing...
+        config.merge_session(SessionConfig {
+            previous_session: None,
+        });
+        assert_eq!(config.previous_session.as_ref().unwrap().id, "from-main");
+
+        // ...while a stored fragment with a session wins (loaded last, like the config crate).
+        config.merge_session(SessionConfig {
+            previous_session: Some(StoredSession {
+                agent: "default".to_string(),
+                id: "from-store".to_string(),
+            }),
+        });
+        assert_eq!(config.previous_session.unwrap().id, "from-store");
     }
 
     #[test]

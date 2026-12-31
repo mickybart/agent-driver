@@ -13,4 +13,10 @@ args = ["--thinking", "high", "{prompt}"]
 
 # true (default): capture agent output and re-log it under the "agent" log target.
 # false: pass agent output through to the terminal.
+# Session tracking (ADR-011) needs the captured output to read the session summary cline
+# prints at the end of a session.
 capture_output = true
+
+# Arguments used when a session is restored (`keep_context = true` in the main config); the
+# {session} placeholder receives the session id cline reported in its session summary.
+# restore_args = ["--thinking", "high", "--id", "{session}", "{prompt}"]

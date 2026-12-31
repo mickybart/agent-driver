@@ -7,11 +7,12 @@ use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
-use crate::contracts::agent::{Agent, AgentError};
+use crate::contracts::agent::{Agent, AgentError, SessionHandle};
 use crate::contracts::input::{Input, InputError, Task};
 use crate::contracts::output::{Artifact, Output, OutputError};
+use crate::core::session::{SessionStore, StoredSession};
 use crate::core::{header, prompt};
 
 /// How long the daemon sleeps when no task is pending (polling watch, ADR-002).
@@ -20,6 +21,16 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Name under which the default agent is stored in the runner's agent registry.
 const DEFAULT_AGENT: &str = "default";
 
+/// Context request the runner makes on a freshly started agent (ADR-011).
+enum ContextRequest {
+    /// Start in a cleared (fresh) context.
+    Clear,
+    /// Restore the session stored by a previous run.
+    Restore(SessionHandle),
+    /// Nothing to request (`keep_context` but no session stored for this agent).
+    None,
+}
+
 /// Runs the daemon loop: tasks from the [`Input`] are processed sequentially through the
 /// selected [`Agent`] and finalized by the [`Output`] (ADR-010).
 ///
@@ -27,6 +38,11 @@ const DEFAULT_AGENT: &str = "default";
 /// named agent through its `agent-driver.agent` header, in which case the current agent is
 /// stopped and the requested one is started. Each agent is started at most once and reused
 /// across tasks; the running agent is stopped when the loop ends.
+///
+/// Context policy (ADR-011): the session an agent reports after a task is stored (when a
+/// [`SessionStore`] is configured) so it survives restarts. When an agent starts, its stored
+/// session is restored if `keep_context` is set and it belongs to that agent; otherwise the
+/// agent is asked for a cleared (fresh) context.
 pub struct Runner<I, O> {
     /// Every available agent (the default under [`DEFAULT_AGENT`], plus the named ones),
     /// keyed by the name a task requests. Agents are kept here and started/stopped in place.
@@ -37,13 +53,22 @@ pub struct Runner<I, O> {
     output: O,
     quit: bool,
     ending: String,
+    /// Keep and restore the agent session across tasks (ADR-011); default `false`: every
+    /// task runs in a fresh context.
+    keep_context: bool,
+    /// Session stored by a previous run, to restore when the agent that reported it starts.
+    pending_restore: Option<StoredSession>,
+    /// Persistence making the session survive restarts of the daemon; `None` disables it.
+    store: Option<SessionStore>,
 }
 
 impl<I: Input, O: Output> Runner<I, O> {
     /// Build the runner from the selected adapters and the daemon settings: `default_agent`
     /// runs the tasks that do not request a specific one, `named_agents` holds the alternatives
-    /// a task can select by name, `quit` stops the loop when no task is left, and `ending`
-    /// holds the precomputed ending steps appended to each task prompt.
+    /// a task can select by name, `quit` stops the loop when no task is left, `ending` holds
+    /// the precomputed ending steps appended to each task prompt, and the context settings
+    /// (ADR-011) drive the session restore/persistence described above.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         default_agent: Box<dyn Agent>,
         named_agents: BTreeMap<String, Box<dyn Agent>>,
@@ -51,6 +76,9 @@ impl<I: Input, O: Output> Runner<I, O> {
         output: O,
         quit: bool,
         ending: String,
+        keep_context: bool,
+        previous_session: Option<StoredSession>,
+        store: Option<SessionStore>,
     ) -> Self {
         let mut agents = named_agents;
         agents.insert(DEFAULT_AGENT.to_string(), default_agent);
@@ -61,6 +89,9 @@ impl<I: Input, O: Output> Runner<I, O> {
             output,
             quit,
             ending,
+            keep_context,
+            pending_restore: previous_session,
+            store,
         }
     }
 
@@ -132,11 +163,48 @@ impl<I: Input, O: Output> Runner<I, O> {
             });
         }
         info!(agent = %target, "starting the agent");
+        // Decide the context request before borrowing the agent registry (ADR-011).
+        let context = self.context_request(&target);
         if let Some(agent) = self.agents.get(&target) {
             agent.start()?;
+            match context {
+                ContextRequest::Clear => {
+                    if let Err(err) = agent.clear_session() {
+                        warn!(agent = %target, "cannot clear the agent context: {err}");
+                    }
+                }
+                ContextRequest::Restore(handle) => match agent.restore_session(&handle) {
+                    Ok(()) => info!(agent = %target, id = %handle, "restoring the stored session"),
+                    Err(err) => warn!(
+                        agent = %target,
+                        "cannot restore the session: {err}; running in a fresh context"
+                    ),
+                },
+                ContextRequest::None => {}
+            }
         }
         self.active_agent = Some(target);
         Ok(())
+    }
+
+    /// Decide the context request for the agent `name` that is about to start (ADR-011):
+    /// without `keep_context` every task runs in a fresh context; with it, the session stored
+    /// by a previous run is restored when it belongs to that agent.
+    fn context_request(&mut self, name: &str) -> ContextRequest {
+        if !self.keep_context {
+            return ContextRequest::Clear;
+        }
+        if self
+            .pending_restore
+            .as_ref()
+            .is_some_and(|stored| stored.agent == name)
+        {
+            let stored = self.pending_restore.take().expect("checked above");
+            ContextRequest::Restore(SessionHandle::new(stored.id))
+        } else {
+            // Nothing stored for this agent: it starts in a fresh context.
+            ContextRequest::None
+        }
     }
 
     /// The agent running for the current task, looked up by its active name.
@@ -187,6 +255,7 @@ impl<I: Input, O: Output> Runner<I, O> {
         let prompted = prompt::write_prompted_file(&task.id, &content)?;
         let instruction = prompt::instruction_for(prompted.path());
         self.active_agent()?.run(&instruction)?;
+        self.remember_session();
 
         let stem = Path::new(&task.id)
             .file_stem()
@@ -198,6 +267,28 @@ impl<I: Input, O: Output> Runner<I, O> {
         }];
         self.output.finalize(task, &artifacts)?;
         Ok(())
+    }
+
+    /// Store the session the active agent reported after a successful task, so the context
+    /// survives restarts of the daemon (ADR-011). Persistence failures are logged, never fatal.
+    fn remember_session(&self) {
+        let Some(name) = self.active_agent.clone() else {
+            return;
+        };
+        let Some(handle) = self.agents.get(&name).and_then(|agent| agent.session()) else {
+            return; // the agent tracks no session
+        };
+        let Some(store) = &self.store else {
+            return; // no persistence configured
+        };
+        let stored = StoredSession {
+            agent: name.clone(),
+            id: handle.id().to_string(),
+        };
+        match store.save(&stored) {
+            Ok(()) => info!(agent = %name, id = %stored.id, "session stored for the next restore"),
+            Err(err) => error!("cannot store the agent session: {err}"),
+        }
     }
 }
 
@@ -252,7 +343,14 @@ mod tests {
     struct MockAgent {
         instructions: Rc<RefCell<Vec<String>>>,
         lifecycle: Rc<RefCell<Vec<&'static str>>>,
+        /// Context requests the runner made on this agent (ADR-011), e.g. "clear" or
+        /// "restore:sess-9".
+        context_events: Rc<RefCell<Vec<String>>>,
         fail: bool,
+        /// Session this agent reports after a run, if any.
+        session: Option<String>,
+        /// Fail `restore_session` to test the fresh-context fallback.
+        restore_fails: bool,
     }
 
     impl MockAgent {
@@ -260,16 +358,28 @@ mod tests {
             Self {
                 instructions: Rc::new(RefCell::new(Vec::new())),
                 lifecycle: Rc::new(RefCell::new(Vec::new())),
+                context_events: Rc::new(RefCell::new(Vec::new())),
                 fail: false,
+                session: None,
+                restore_fails: false,
             }
         }
 
         fn failing() -> Self {
             Self {
-                instructions: Rc::new(RefCell::new(Vec::new())),
-                lifecycle: Rc::new(RefCell::new(Vec::new())),
                 fail: true,
+                ..MockAgent::new()
             }
+        }
+
+        fn reporting_session(mut self, id: &str) -> Self {
+            self.session = Some(id.to_string());
+            self
+        }
+
+        fn restore_failing(mut self) -> Self {
+            self.restore_fails = true;
+            self
         }
     }
 
@@ -292,6 +402,25 @@ mod tests {
                 });
             }
             self.instructions.borrow_mut().push(instruction.to_string());
+            Ok(())
+        }
+
+        fn session(&self) -> Option<SessionHandle> {
+            self.session.as_deref().map(SessionHandle::new)
+        }
+
+        fn clear_session(&self) -> Result<(), AgentError> {
+            self.context_events.borrow_mut().push("clear".to_string());
+            Ok(())
+        }
+
+        fn restore_session(&self, session: &SessionHandle) -> Result<(), AgentError> {
+            if self.restore_fails {
+                return Err(AgentError::SessionRestoreUnsupported);
+            }
+            self.context_events
+                .borrow_mut()
+                .push(format!("restore:{}", session.id()));
             Ok(())
         }
     }
@@ -335,7 +464,8 @@ mod tests {
         }
     }
 
-    /// Build a runner over the given input/output with a single default agent and no named ones.
+    /// Build a runner over the given input/output with a single default agent and no named ones
+    /// (fresh-context policy, no session persistence).
     fn runner<I: Input, O: Output>(
         default_agent: Box<MockAgent>,
         input: I,
@@ -350,6 +480,9 @@ mod tests {
             output,
             quit,
             ending,
+            false,
+            None,
+            None,
         )
     }
 
@@ -552,6 +685,9 @@ mod tests {
             MockOutput::default(),
             true,
             String::new(),
+            false,
+            None,
+            None,
         );
         runner.run_loop().unwrap();
 
@@ -589,6 +725,9 @@ mod tests {
             MockOutput::default(),
             true,
             String::new(),
+            false,
+            None,
+            None,
         );
         runner.run_loop().unwrap();
 
@@ -652,5 +791,127 @@ mod tests {
     fn durations_format_for_logs() {
         assert_eq!(format_duration(Duration::from_millis(420)), "420ms");
         assert_eq!(format_duration(Duration::from_millis(1300)), "1.3s");
+    }
+
+    #[test]
+    fn fresh_context_asks_the_started_agent_to_clear() {
+        let agent = MockAgent::new();
+        let events = agent.context_events.clone();
+        let mut runner = runner(
+            Box::new(agent),
+            MockInput {
+                tasks: vec![task("001.md")],
+            },
+            MockOutput::default(),
+            true,
+            String::new(),
+        );
+        runner.run_loop().unwrap();
+
+        // Default policy (keep_context = false): the agent is asked for a fresh context.
+        assert_eq!(*events.borrow(), vec!["clear"]);
+    }
+
+    #[test]
+    fn reported_session_is_stored_after_every_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("session.toml"));
+        let agent = MockAgent::new().reporting_session("sess-1");
+
+        let mut runner = Runner::new(
+            Box::new(agent) as Box<dyn Agent>,
+            BTreeMap::new(),
+            MockInput {
+                tasks: vec![task("001.md"), task("002.md")],
+            },
+            MockOutput::default(),
+            true,
+            String::new(),
+            false,
+            None,
+            Some(store.clone()),
+        );
+        runner.run_loop().unwrap();
+
+        let stored = store.load().unwrap().previous_session.unwrap();
+        assert_eq!(stored.agent, "default");
+        assert_eq!(stored.id, "sess-1");
+    }
+
+    #[test]
+    fn keep_context_restores_the_stored_session() {
+        let agent = MockAgent::new();
+        let events = agent.context_events.clone();
+        let previous = StoredSession {
+            agent: "default".to_string(),
+            id: "sess-9".to_string(),
+        };
+        let mut runner = Runner::new(
+            Box::new(agent) as Box<dyn Agent>,
+            BTreeMap::new(),
+            MockInput {
+                tasks: vec![task("001.md")],
+            },
+            MockOutput::default(),
+            true,
+            String::new(),
+            true,
+            Some(previous),
+            None,
+        );
+        runner.run_loop().unwrap();
+
+        assert_eq!(*events.borrow(), vec!["restore:sess-9"]);
+    }
+
+    #[test]
+    fn stored_session_of_another_agent_is_not_restored() {
+        let agent = MockAgent::new();
+        let events = agent.context_events.clone();
+        let previous = StoredSession {
+            agent: "fast".to_string(),
+            id: "sess-9".to_string(),
+        };
+        let mut runner = Runner::new(
+            Box::new(agent) as Box<dyn Agent>,
+            BTreeMap::new(),
+            MockInput {
+                tasks: vec![task("001.md")],
+            },
+            MockOutput::default(),
+            true,
+            String::new(),
+            true,
+            Some(previous),
+            None,
+        );
+        runner.run_loop().unwrap();
+
+        // The stored session belongs to another agent: nothing is restored or cleared.
+        assert!(events.borrow().is_empty());
+    }
+
+    #[test]
+    fn restore_failure_falls_back_to_a_fresh_context() {
+        let agent = MockAgent::new().restore_failing();
+        let previous = StoredSession {
+            agent: "default".to_string(),
+            id: "sess-9".to_string(),
+        };
+        let mut runner = Runner::new(
+            Box::new(agent) as Box<dyn Agent>,
+            BTreeMap::new(),
+            MockInput {
+                tasks: vec![task("001.md")],
+            },
+            MockOutput::default(),
+            true,
+            String::new(),
+            true,
+            Some(previous),
+            None,
+        );
+        // A failing restore is logged, the task still runs in a fresh context.
+        runner.run_loop().unwrap();
     }
 }

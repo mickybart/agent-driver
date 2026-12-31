@@ -17,7 +17,14 @@ fn main() {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let cli = cli::Cli::parse();
-    let config = config::AppConfig::load(&cli.config)?;
+    let mut config = config::AppConfig::load(&cli.config)?;
+
+    // The session stored by a previous run (if any) is merged into the config so the program
+    // starts with the session to restore when the context is kept (ADR-011).
+    let store = core::session::SessionStore::from_env();
+    if let Some(stored) = store.as_ref().and_then(core::session::SessionStore::load) {
+        config.merge_session(stored);
+    }
 
     // Select the adapters from the config: the core only ever sees the contracts (ADR-008).
     // The input/output adapters are fixed at runtime; only the agent can be overridden per
@@ -35,6 +42,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         output,
         config.quit,
         ending,
+        config.keep_context,
+        config.previous_session,
+        store,
     );
     runner.run_loop()?;
     Ok(())

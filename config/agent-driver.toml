@@ -9,6 +9,12 @@
 # Quit the daemon when no task is left instead of sleeping and waiting.
 quit = false
 
+# Keep and restore the agent session across tasks instead of starting each task in a new
+# context (ADR-011). Default false: every task runs in a fresh context. The session reported
+# by the agent is stored in `$HOME/.config/agent-driver/session.toml` and restored on the next
+# run when this is enabled.
+keep_context = false
+
 # Append ending instructions to each task prompt (ADR-004).
 include_verify = true
 include_commit = true
@@ -41,6 +47,11 @@ args = ["--thinking", "high", "{prompt}"]
 # true (default): capture agent output and re-log it under the "agent" target.
 # false: pass agent output through to the terminal.
 capture_output = true
+
+# Arguments used when a session is restored (`keep_context = true`), where the {session}
+# placeholder receives the session id the agent reported (parsed from its session summary,
+# which needs `capture_output = true`).
+# restore_args = ["--thinking", "high", "--id", "{session}", "{prompt}"]
 
 # Named agent alternatives a task can request through its `agent-driver.agent` header (ADR-010).
 # Each `[agents.<name>]` section has the same shape as the default `[agent]` section above; a
