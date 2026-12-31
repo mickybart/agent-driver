@@ -4,7 +4,14 @@
 //! agent) is given a [`AdapterSpec`] with a `kind` and an *opaque* `config` table. The
 //! program does not know the schema of that table; the selected adapter maps it to its own
 //! specialized struct at runtime (see [`AdapterSpec::deserialize`]).
+//!
+//! The input and output adapters are selected once at startup and cannot be changed during
+//! runtime (ADR-010). The agent, on the other hand, can be overridden *per task*: a task
+//! markdown can declare `agent-driver.agent: <name>` in a `---` header to run through another
+//! agent. Named alternatives live in the `[agents.<name>]` sections of the config, each with
+//! the same [`AdapterSpec`] shape as the default `[agent]` section.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -33,8 +40,14 @@ pub struct AppConfig {
     /// Adapter finalizing successfully processed tasks (ADR-008).
     pub output: AdapterSpec,
 
-    /// Adapter running the tasks through an AI coding agent (ADR-003).
+    /// Default agent adapter used when a task does not request a specific one (ADR-003).
     pub agent: AdapterSpec,
+
+    /// Named agent adapters a task can select at runtime through its
+    /// `agent-driver.agent` header (ADR-010). Optional: when empty, only the default agent
+    /// exists and tasks cannot request another one.
+    #[serde(default)]
+    pub agents: BTreeMap<String, AdapterSpec>,
 }
 
 fn default_true() -> bool {
@@ -181,6 +194,37 @@ kind = \"cline\"
         let content = format!("something = 3\n{FULL_CONFIG}");
         let err = AppConfig::load(&write_config(dir.path(), &content)).unwrap_err();
         assert!(matches!(err, LoadError::Parse(_)), "{err}");
+    }
+
+    #[test]
+    fn agents_table_is_optional_and_maps_names_to_specs() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = AppConfig::load(&write_config(dir.path(), FULL_CONFIG)).unwrap();
+        assert!(config.agents.is_empty());
+
+        let content = format!(
+            "{FULL_CONFIG}\n\
+             [agents.fast]\n\
+             kind = \"cline\"\n\
+             [agents.fast.config]\n\
+             command = \"fast-agent\"\n\
+             \n\
+             [agents.thorough]\n\
+             kind = \"cline\"\n\
+             [agents.thorough.config]\n\
+             command = \"slow-agent\"\n"
+        );
+        let config = AppConfig::load(&write_config(dir.path(), &content)).unwrap();
+        assert_eq!(config.agents.len(), 2);
+        assert_eq!(config.agents["fast"].kind, "cline");
+        assert_eq!(
+            config.agents["fast"]
+                .deserialize::<crate::adapters::cline_agent::ClineAgentConfig>()
+                .unwrap()
+                .command,
+            "fast-agent"
+        );
+        assert_eq!(config.agents["thorough"].kind, "cline");
     }
 
     #[test]

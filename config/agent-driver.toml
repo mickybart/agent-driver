@@ -27,7 +27,8 @@ kind = "folder"
 tasks = "./tasks"
 completed = "./completed"
 
-# Which agent executes the tasks: the `cline` adapter runs a command per task.
+# Which agent executes the tasks: the `cline` adapter runs a command per task. This is the
+# default agent, used by tasks that do not request a specific one.
 [agent]
 kind = "cline"
 [agent.config]
@@ -40,3 +41,13 @@ args = ["--thinking", "high", "{prompt}"]
 # true (default): capture agent output and re-log it under the "agent" target.
 # false: pass agent output through to the terminal.
 capture_output = true
+
+# Named agent alternatives a task can request through its `agent-driver.agent` header (ADR-010).
+# Each `[agents.<name>]` section has the same shape as the default `[agent]` section above; a
+# task opening with `---\nagent-driver.agent: <name>\n---` runs through the agent named `<name>`.
+#
+# [agents.fast]
+# kind = "cline"
+# [agents.fast.config]
+# command = "cline"
+# args = ["--thinking", "low", "{prompt}"]

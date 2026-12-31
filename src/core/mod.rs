@@ -3,5 +3,6 @@
 //! The core only depends on the [`contracts`](crate::contracts) (input, output, agent);
 //! the concrete adapters are selected at startup and handed over to the runner.
 
+pub mod header;
 pub mod prompt;
 pub mod runner;

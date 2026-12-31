@@ -76,6 +76,35 @@ can have totally different settings. Ready-to-paste examples live in the
 [`config/`](config) folder: a full `agent-driver.toml` plus one snippet per supported
 adapter in `config/adapters/`.
 
+## Selecting an agent per task
+
+The input and output adapters are fixed at startup, but the **agent** can be overridden per
+task. A task markdown may open with a `---` delimited header naming the agent to use:
+
+```markdown
+---
+agent-driver.agent: fast
+---
+
+Do the quick version of this task.
+```
+
+The header is dropped before the task is handed to the agent, so only the prompt itself runs.
+The named agent must exist in the `[agents.<name>]` sections of the config (same shape as the
+default `[agent]`); a task without such a header uses the default agent:
+
+```toml
+[agents.fast]
+kind = "cline"
+[agents.fast.config]
+command = "cline"
+args = ["--thinking", "low", "{prompt}"]
+```
+
+When a task requests a different agent, the daemon stops the currently running one and starts
+the requested agent (each agent is started once and reused across tasks). Agents are started
+on the first task and stopped when the program quits. See `AGENTS.md` ADR-010.
+
 ## Logging
 
 Logs are controlled with the standard `RUST_LOG` environment variable; when unset, the default

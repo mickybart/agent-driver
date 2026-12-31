@@ -20,12 +20,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = config::AppConfig::load(&cli.config)?;
 
     // Select the adapters from the config: the core only ever sees the contracts (ADR-008).
-    let agent = adapters::build_agent(&config.agent)?;
+    // The input/output adapters are fixed at runtime; only the agent can be overridden per
+    // task through its header (ADR-010).
     let input = adapters::build_input(&config.input)?;
     let output = adapters::build_output(&config.output)?;
+    let default_agent = adapters::build_agent(&config.agent)?;
+    let named_agents = adapters::build_agents(&config.agents)?;
     let ending = core::prompt::ending_steps(config.include_verify, config.include_commit);
 
-    let mut runner = core::runner::Runner::new(agent, input, output, config.quit, ending);
+    let mut runner = core::runner::Runner::new(
+        default_agent,
+        named_agents,
+        input,
+        output,
+        config.quit,
+        ending,
+    );
     runner.run_loop()?;
     Ok(())
 }

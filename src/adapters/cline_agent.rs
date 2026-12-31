@@ -79,7 +79,7 @@ impl ClineAgent {
 }
 
 impl Agent for ClineAgent {
-    fn prepare(&self) -> Result<(), AgentError> {
+    fn start(&self) -> Result<(), AgentError> {
         match &self.config.pre_setup_command {
             Some(script) => {
                 // Run the pre-setup through a shell so users can write it like a terminal line.
@@ -92,6 +92,11 @@ impl Agent for ClineAgent {
             }
             None => Ok(()),
         }
+    }
+
+    // ClineAgent keeps no state between tasks, so stopping it does nothing.
+    fn stop(&self) -> Result<(), AgentError> {
+        Ok(())
     }
 
     fn run(&self, instruction: &str) -> Result<(), AgentError> {
@@ -195,22 +200,27 @@ mod tests {
     }
 
     #[test]
-    fn prepare_runs_the_pre_setup_command() {
+    fn start_runs_the_pre_setup_command() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("prepared");
         let config = ClineAgentConfig {
             pre_setup_command: Some(format!("touch {}", marker.display())),
             ..ClineAgentConfig::default()
         };
-        ClineAgent::new(config).prepare().unwrap();
+        ClineAgent::new(config).start().unwrap();
         assert!(marker.exists());
     }
 
     #[test]
-    fn prepare_without_pre_setup_is_ok() {
+    fn start_without_pre_setup_is_ok() {
         ClineAgent::new(ClineAgentConfig::default())
-            .prepare()
+            .start()
             .unwrap();
+    }
+
+    #[test]
+    fn stop_does_nothing() {
+        ClineAgent::new(ClineAgentConfig::default()).stop().unwrap();
     }
 
     #[test]
@@ -219,7 +229,7 @@ mod tests {
             pre_setup_command: Some("exit 7".to_string()),
             ..ClineAgentConfig::default()
         };
-        let err = ClineAgent::new(config).prepare().unwrap_err();
+        let err = ClineAgent::new(config).start().unwrap_err();
         assert!(
             matches!(err, AgentError::NonZeroExit { code: Some(7), .. }),
             "{err}"

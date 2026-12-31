@@ -30,6 +30,7 @@ src/
 └── core/              task execution
     ├── mod.rs
     ├── runner.rs      daemon loop: poll input, run agent, finalize output or quit/sleep
+    ├── header.rs      per-task override header (agent-driver.agent) parsing
     └── prompt.rs      prompted task file creation (verify/commit ending steps)
 ```
 
@@ -102,6 +103,11 @@ sequenceDiagram
 - **Agent abstraction** — the core never talks to cline directly: it depends on the small
   `Agent` contract; `ClineAgent` is the reference implementation configured via TOML
   (command, args with a `{prompt}` placeholder, optional pre-setup command).
+- **Per-task agent selection** — the input/output adapters are fixed at startup, but a task can
+  request another agent through its `agent-driver.agent` header (named agents live in the
+  `[agents.<name>]` config sections). The `Agent` trait exposes `start`/`stop`: the runner
+  starts an agent when first selected, stops it on quit or when a task switches to another one,
+  and drops the header before prompting. See `AGENTS.md` ADR-010.
 - **Prompted task file** — the task is not passed inline: an improved copy (`<name>-prompted.md`)
   is written to a temp file and the agent is asked to `read instruction in @<path>`. Ending
   instructions (verify, git commit) are appended to the copy based on config flags.

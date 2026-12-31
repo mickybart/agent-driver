@@ -11,6 +11,8 @@ pub mod cline_agent;
 pub mod folder_input;
 pub mod folder_output;
 
+use std::collections::BTreeMap;
+
 use serde::de::DeserializeOwned;
 
 use crate::config::AdapterSpec;
@@ -61,6 +63,17 @@ pub fn build_agent(spec: &AdapterSpec) -> Result<Box<dyn Agent>, AdapterError> {
             supported: "cline",
         }),
     }
+}
+
+/// Build the named agent adapters a task can select at runtime (ADR-010), keyed by the name
+/// used in the `agent-driver.agent` task header.
+pub fn build_agents(
+    specs: &BTreeMap<String, AdapterSpec>,
+) -> Result<BTreeMap<String, Box<dyn Agent>>, AdapterError> {
+    specs
+        .iter()
+        .map(|(name, spec)| build_agent(spec).map(|agent| (name.clone(), agent)))
+        .collect()
 }
 
 /// Map the opaque adapter config of `spec` to the adapter's specialized struct.
@@ -139,6 +152,17 @@ mod tests {
     fn builds_the_cline_agent_adapter() {
         let spec = spec("cline", "[config]\ncommand = \"cline\"\n");
         assert!(build_agent(&spec).is_ok());
+    }
+
+    #[test]
+    fn builds_the_named_agents_keyed_by_their_name() {
+        let mut specs = BTreeMap::new();
+        specs.insert("fast".to_string(), spec("cline", ""));
+        specs.insert("thorough".to_string(), spec("cline", ""));
+        let agents = build_agents(&specs).unwrap();
+        assert_eq!(agents.len(), 2);
+        assert!(agents.contains_key("fast"));
+        assert!(agents.contains_key("thorough"));
     }
 
     #[test]

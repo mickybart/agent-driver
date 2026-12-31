@@ -2,6 +2,7 @@
 //! through the agent adapter, finalize with the output adapter, then wait for new tasks
 //! or quit.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -11,28 +12,51 @@ use tracing::{error, info};
 use crate::contracts::agent::{Agent, AgentError};
 use crate::contracts::input::{Input, InputError, Task};
 use crate::contracts::output::{Artifact, Output, OutputError};
-use crate::core::prompt;
+use crate::core::{header, prompt};
 
 /// How long the daemon sleeps when no task is pending (polling watch, ADR-002).
 pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
+/// Name under which the default agent is stored in the runner's agent registry.
+const DEFAULT_AGENT: &str = "default";
+
 /// Runs the daemon loop: tasks from the [`Input`] are processed sequentially through the
-/// given [`Agent`] and finalized by the [`Output`].
-pub struct Runner<I, O, A> {
-    agent: A,
+/// selected [`Agent`] and finalized by the [`Output`] (ADR-010).
+///
+/// The default agent is started when the first task arrives; a task can request another
+/// named agent through its `agent-driver.agent` header, in which case the current agent is
+/// stopped and the requested one is started. Each agent is started at most once and reused
+/// across tasks; the running agent is stopped when the loop ends.
+pub struct Runner<I, O> {
+    /// Every available agent (the default under [`DEFAULT_AGENT`], plus the named ones),
+    /// keyed by the name a task requests. Agents are kept here and started/stopped in place.
+    agents: BTreeMap<String, Box<dyn Agent>>,
+    /// Name of the agent currently started and running, if any.
+    active_agent: Option<String>,
     input: I,
     output: O,
     quit: bool,
     ending: String,
 }
 
-impl<I: Input, O: Output, A: Agent> Runner<I, O, A> {
-    /// Build the runner from the selected adapters and the daemon settings: `quit` stops
-    /// the loop when no task is left, `ending` holds the precomputed ending steps appended
-    /// to each task prompt.
-    pub fn new(agent: A, input: I, output: O, quit: bool, ending: String) -> Self {
+impl<I: Input, O: Output> Runner<I, O> {
+    /// Build the runner from the selected adapters and the daemon settings: `default_agent`
+    /// runs the tasks that do not request a specific one, `named_agents` holds the alternatives
+    /// a task can select by name, `quit` stops the loop when no task is left, and `ending`
+    /// holds the precomputed ending steps appended to each task prompt.
+    pub fn new(
+        default_agent: Box<dyn Agent>,
+        named_agents: BTreeMap<String, Box<dyn Agent>>,
+        input: I,
+        output: O,
+        quit: bool,
+        ending: String,
+    ) -> Self {
+        let mut agents = named_agents;
+        agents.insert(DEFAULT_AGENT.to_string(), default_agent);
         Self {
-            agent,
+            agents,
+            active_agent: None,
             input,
             output,
             quit,
@@ -43,27 +67,88 @@ impl<I: Input, O: Output, A: Agent> Runner<I, O, A> {
     /// Main daemon loop: process tasks until the input is empty and we must quit,
     /// or until an agent or adapter error stops the program (ADR-006).
     pub fn run_loop(&mut self) -> Result<(), RunnerError> {
-        self.agent.prepare()?;
         let mut idle = false;
+        let result = self.loop_until_end(&mut idle);
+        // Stop the running agent when we quit the program (ADR-010).
+        self.stop_agent()?;
+        result
+    }
+
+    fn loop_until_end(&mut self, idle: &mut bool) -> Result<(), RunnerError> {
         loop {
             match self.input.poll()? {
                 Some(task) => {
-                    if idle {
+                    if *idle {
                         info!("new task detected");
-                        idle = false;
+                        *idle = false;
                     }
                     self.process(&task)?;
                 }
                 None if self.quit => return Ok(()),
                 None => {
-                    if !idle {
+                    if !*idle {
                         info!("no more tasks, waiting for new ones (quit = false)");
-                        idle = true;
+                        *idle = true;
                     }
                     sleep(POLL_INTERVAL);
                 }
             }
         }
+    }
+
+    /// Stop the currently running agent, if any (ADR-010).
+    fn stop_agent(&mut self) -> Result<(), RunnerError> {
+        if let Some(name) = self.active_agent.take() {
+            info!(agent = %name, "stopping the agent");
+            if let Some(agent) = self.agents.get(&name) {
+                agent.stop()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Make sure the agent running for `task` is the one it asks for: a task without a header
+    /// uses the default agent, a task with a header uses the named one. When the requested
+    /// agent differs from the currently running one, the current agent is stopped and the
+    /// requested one is started (each agent is started at most once, then reused).
+    fn select_agent(&mut self, requested: Option<&str>) -> Result<(), RunnerError> {
+        // A header may explicitly name the default agent; treat both as the default.
+        let target = match requested {
+            None | Some(DEFAULT_AGENT) => DEFAULT_AGENT.to_string(),
+            Some(name) => name.to_string(),
+        };
+        if self.active_agent.as_deref() == Some(target.as_str()) {
+            return Ok(()); // the requested agent is already running
+        }
+
+        // A different agent is requested: stop the current one, then start the new one.
+        self.stop_agent()?;
+
+        if !self.agents.contains_key(&target) {
+            let known: Vec<String> = self.agents.keys().cloned().collect();
+            return Err(RunnerError::UnknownAgent {
+                name: target,
+                known,
+            });
+        }
+        info!(agent = %target, "starting the agent");
+        if let Some(agent) = self.agents.get(&target) {
+            agent.start()?;
+        }
+        self.active_agent = Some(target);
+        Ok(())
+    }
+
+    /// The agent running for the current task, looked up by its active name.
+    fn active_agent(&self) -> Result<&dyn Agent, RunnerError> {
+        let name = self
+            .active_agent
+            .as_deref()
+            .ok_or(RunnerError::NoAgentSelected)?;
+        self.agents
+            .get(name)
+            .map(|agent| agent.as_ref())
+            .ok_or(RunnerError::NoAgentSelected)
     }
 
     /// Run one task through the agent and finalize it on success, logging the lifecycle.
@@ -92,12 +177,16 @@ impl<I: Input, O: Output, A: Agent> Runner<I, O, A> {
         }
     }
 
-    /// Run one task: prompted copy, agent execution, finalize through the output adapter.
+    /// Run one task: split its override header, select the agent it asks for, build the
+    /// prompted copy (header dropped), run it through the agent, then finalize (ADR-010).
     fn run_task(&mut self, task: &Task) -> Result<(), RunnerError> {
-        let content = prompt::prompted_content(&task.content, &self.ending);
+        let parsed = header::split_header(&task.content);
+        self.select_agent(parsed.agent.as_deref())?;
+
+        let content = prompt::prompted_content(&parsed.content, &self.ending);
         let prompted = prompt::write_prompted_file(&task.id, &content)?;
         let instruction = prompt::instruction_for(prompted.path());
-        self.agent.run(&instruction)?;
+        self.active_agent()?.run(&instruction)?;
 
         let stem = Path::new(&task.id)
             .file_stem()
@@ -126,6 +215,12 @@ pub enum RunnerError {
 
     #[error(transparent)]
     Agent(#[from] AgentError),
+
+    #[error("task requests the agent '{name}', which is not configured (known agents: {})", if !known.is_empty() { known.join(", ") } else { "none".to_string() })]
+    UnknownAgent { name: String, known: Vec<String> },
+
+    #[error("no agent is running to execute the task")]
+    NoAgentSelected,
 }
 
 /// Human-readable duration for logs (e.g. "1.3s", "420ms").
@@ -151,10 +246,12 @@ mod tests {
 
     use super::*;
 
-    /// Agent stub recording the instructions it received (shared with the test via `Rc`).
+    /// Agent stub recording the instructions it received and its start/stop lifecycle
+    /// (shared with the test via `Rc`).
     #[derive(Clone)]
     struct MockAgent {
         instructions: Rc<RefCell<Vec<String>>>,
+        lifecycle: Rc<RefCell<Vec<&'static str>>>,
         fail: bool,
     }
 
@@ -162,6 +259,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 instructions: Rc::new(RefCell::new(Vec::new())),
+                lifecycle: Rc::new(RefCell::new(Vec::new())),
                 fail: false,
             }
         }
@@ -169,12 +267,23 @@ mod tests {
         fn failing() -> Self {
             Self {
                 instructions: Rc::new(RefCell::new(Vec::new())),
+                lifecycle: Rc::new(RefCell::new(Vec::new())),
                 fail: true,
             }
         }
     }
 
     impl Agent for MockAgent {
+        fn start(&self) -> Result<(), AgentError> {
+            self.lifecycle.borrow_mut().push("start");
+            Ok(())
+        }
+
+        fn stop(&self) -> Result<(), AgentError> {
+            self.lifecycle.borrow_mut().push("stop");
+            Ok(())
+        }
+
         fn run(&self, instruction: &str) -> Result<(), AgentError> {
             if self.fail {
                 return Err(AgentError::NonZeroExit {
@@ -226,6 +335,24 @@ mod tests {
         }
     }
 
+    /// Build a runner over the given input/output with a single default agent and no named ones.
+    fn runner<I: Input, O: Output>(
+        default_agent: Box<MockAgent>,
+        input: I,
+        output: O,
+        quit: bool,
+        ending: String,
+    ) -> Runner<I, O> {
+        Runner::new(
+            Box::new(default_agent) as Box<dyn Agent>,
+            BTreeMap::new(),
+            input,
+            output,
+            quit,
+            ending,
+        )
+    }
+
     /// Build the real folder adapters over a temp workspace (`tasks/` and `completed/`).
     fn folder_adapters(dir: &Path) -> (FolderInput, FolderOutput) {
         fs::create_dir_all(dir.join("tasks")).unwrap();
@@ -252,8 +379,8 @@ mod tests {
         let output = MockOutput::default();
         let finalized = output.finalized.clone();
 
-        let mut runner = Runner::new(
-            agent,
+        let mut runner = runner(
+            Box::new(agent),
             MockInput {
                 tasks: vec![task("001-first.md"), task("002-second.md")],
             },
@@ -289,7 +416,13 @@ mod tests {
         let (input, output) = folder_adapters(dir.path());
         let agent = MockAgent::new();
         let seen = agent.instructions.clone();
-        let mut runner = Runner::new(agent, input, output, true, prompt::ending_steps(true, true));
+        let mut runner = runner(
+            Box::new(agent),
+            input,
+            output,
+            true,
+            prompt::ending_steps(true, true),
+        );
         runner.run_loop().unwrap();
 
         assert_eq!(seen.borrow().len(), 2);
@@ -325,7 +458,13 @@ mod tests {
         write_task(dir.path(), "001-task.md", "# task\n");
 
         let (input, output) = folder_adapters(dir.path());
-        let mut runner = Runner::new(MockAgent::new(), input, output, true, String::new());
+        let mut runner = runner(
+            Box::new(MockAgent::new()),
+            input,
+            output,
+            true,
+            String::new(),
+        );
         runner.run_loop().unwrap();
 
         let prompted =
@@ -339,8 +478,8 @@ mod tests {
         write_task(dir.path(), "001-task.md", "# task\n");
 
         let (input, output) = folder_adapters(dir.path());
-        let mut runner = Runner::new(
-            MockAgent::failing(),
+        let mut runner = runner(
+            Box::new(MockAgent::failing()),
             input,
             output,
             true,
@@ -361,9 +500,152 @@ mod tests {
         let agent = MockAgent::new();
         let seen = agent.instructions.clone();
 
-        let mut runner = Runner::new(agent, input, output, true, String::new());
+        let mut runner = runner(Box::new(agent), input, output, true, String::new());
         runner.run_loop().unwrap();
         assert!(seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn default_agent_starts_once_and_stops_on_quit() {
+        let agent = MockAgent::new();
+        let lifecycle = agent.lifecycle.clone();
+        let (input, output) = (
+            MockInput {
+                tasks: vec![task("001.md"), task("002.md")],
+            },
+            MockOutput::default(),
+        );
+
+        let mut runner = runner(Box::new(agent), input, output, true, String::new());
+        runner.run_loop().unwrap();
+
+        // Started exactly once (on the first task) and stopped once when the program quits.
+        assert_eq!(*lifecycle.borrow(), vec!["start", "stop"]);
+    }
+
+    #[test]
+    fn a_task_header_selects_a_named_agent_and_drops_the_header() {
+        let default = MockAgent::new();
+        let default_seen = default.instructions.clone();
+        let named = MockAgent::new();
+        let named_seen = named.instructions.clone();
+
+        let mut named_agents = BTreeMap::new();
+        named_agents.insert("fast".to_string(), Box::new(named) as Box<dyn Agent>);
+
+        let input = MockInput {
+            tasks: vec![
+                Task {
+                    id: "001.md".into(),
+                    content: "---\nagent-driver.agent: fast\n---\n\n# special\n".into(),
+                },
+                Task {
+                    id: "002.md".into(),
+                    content: "# plain\n".into(),
+                },
+            ],
+        };
+        let mut runner = Runner::new(
+            Box::new(default) as Box<dyn Agent>,
+            named_agents,
+            input,
+            MockOutput::default(),
+            true,
+            String::new(),
+        );
+        runner.run_loop().unwrap();
+
+        // The task requesting "fast" ran through the named agent, the plain one through the default.
+        assert_eq!(named_seen.borrow().len(), 1);
+        assert_eq!(default_seen.borrow().len(), 1);
+    }
+
+    #[test]
+    fn switching_to_another_agent_stops_the_current_one_and_starts_the_new() {
+        let default = MockAgent::new();
+        let default_lifecycle = default.lifecycle.clone();
+        let named = MockAgent::new();
+        let named_lifecycle = named.lifecycle.clone();
+
+        let mut named_agents = BTreeMap::new();
+        named_agents.insert("fast".to_string(), Box::new(named) as Box<dyn Agent>);
+
+        let input = MockInput {
+            tasks: vec![
+                Task {
+                    id: "001.md".into(),
+                    content: "# default\n".into(),
+                },
+                Task {
+                    id: "002.md".into(),
+                    content: "---\nagent-driver.agent: fast\n---\n# fast\n".into(),
+                },
+            ],
+        };
+        let mut runner = Runner::new(
+            Box::new(default) as Box<dyn Agent>,
+            named_agents,
+            input,
+            MockOutput::default(),
+            true,
+            String::new(),
+        );
+        runner.run_loop().unwrap();
+
+        // Default: started then stopped when swapped; named: started then stopped on quit.
+        assert_eq!(*default_lifecycle.borrow(), vec!["start", "stop"]);
+        assert_eq!(*named_lifecycle.borrow(), vec!["start", "stop"]);
+    }
+
+    #[test]
+    fn requesting_an_unconfigured_agent_stops_the_loop() {
+        let default = MockAgent::new();
+        let default_lifecycle = default.lifecycle.clone();
+        let input = MockInput {
+            tasks: vec![Task {
+                id: "001.md".into(),
+                content: "---\nagent-driver.agent: nope\n---\n# x\n".into(),
+            }],
+        };
+        let mut runner = runner(
+            Box::new(default),
+            input,
+            MockOutput::default(),
+            true,
+            String::new(),
+        );
+        let err = runner.run_loop().unwrap_err();
+        assert!(matches!(err, RunnerError::UnknownAgent { .. }), "{err}");
+        // The default agent was never started (the first task requested an unknown one).
+        assert!(
+            default_lifecycle.borrow().is_empty(),
+            "{:?}",
+            default_lifecycle.borrow()
+        );
+    }
+
+    #[test]
+    fn prompted_copy_drops_the_agent_header() {
+        let dir = tempfile::tempdir().unwrap();
+        write_task(
+            dir.path(),
+            "001-task.md",
+            "---\nagent-driver.agent: default\n---\n\n# real task\n",
+        );
+        let (input, output) = folder_adapters(dir.path());
+        let mut runner = runner(
+            Box::new(MockAgent::new()),
+            input,
+            output,
+            true,
+            String::new(),
+        );
+        runner.run_loop().unwrap();
+
+        let prompted =
+            fs::read_to_string(dir.path().join("completed").join("001-task-prompted.md")).unwrap();
+        assert!(!prompted.contains("agent-driver.agent"), "{prompted}");
+        assert!(prompted.contains("# real task"), "{prompted}");
     }
 
     #[test]

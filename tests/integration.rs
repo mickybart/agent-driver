@@ -184,3 +184,100 @@ fn daemon_keeps_waiting_when_no_tasks_and_quit_is_false() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// A task header can request a specific named agent; the daemon swaps to it (ADR-010).
+#[test]
+fn task_header_selects_a_named_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("tasks")).unwrap();
+
+    // Each agent is a distinct mock script tagging its own log, so we can tell which one ran.
+    let write_mock = |name: &str, tag: &str| {
+        let script = dir.path().join(format!("mock-{name}.sh"));
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"{tag}\" >> \"{}\"\nexit 0\n",
+                dir.path().join("calls.log").display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    };
+    let default_mock = write_mock("default", "default-agent");
+    let fast_mock = write_mock("fast", "fast-agent");
+
+    let calls_log = dir.path().join("calls.log");
+    let config = dir.path().join("config.toml");
+    fs::write(
+        &config,
+        format!(
+            "quit = true\n\
+             \n\
+             [input]\n\
+             kind = \"folder\"\n\
+             [input.config]\n\
+             folder = \"{}\"\n\
+             \n\
+             [output]\n\
+             kind = \"folder\"\n\
+             [output.config]\n\
+             tasks = \"{}\"\n\
+             completed = \"{}\"\n\
+             \n\
+             [agent]\n\
+             kind = \"cline\"\n\
+             [agent.config]\n\
+             command = \"{}\"\n\
+             \n\
+             [agents.fast]\n\
+             kind = \"cline\"\n\
+             [agents.fast.config]\n\
+             command = \"{}\"\n",
+            dir.path().join("tasks").display(),
+            dir.path().join("tasks").display(),
+            dir.path().join("completed").display(),
+            default_mock.display(),
+            fast_mock.display(),
+        ),
+    )
+    .unwrap();
+
+    // The first task requests the "fast" agent via its header; the second uses the default.
+    fs::write(
+        dir.path().join("tasks/001-special.md"),
+        "---\nagent-driver.agent: fast\n---\n\n# special task\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("tasks/002-plain.md"), "# plain task\n").unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_agent-driver"))
+        .arg("--config")
+        .arg(&config)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Both agents ran: the fast one for the special task, the default for the plain one.
+    let calls = fs::read_to_string(&calls_log).unwrap();
+    assert!(
+        calls.contains("fast-agent"),
+        "fast agent did not run: {calls}"
+    );
+    assert!(
+        calls.contains("default-agent"),
+        "default agent did not run: {calls}"
+    );
+
+    // The requested agent header was dropped from the prompted copy handed to the agent.
+    let prompted =
+        fs::read_to_string(dir.path().join("completed/001-special-prompted.md")).unwrap();
+    assert!(!prompted.contains("agent-driver.agent"), "{prompted}");
+    assert!(prompted.contains("# special task"), "{prompted}");
+}
