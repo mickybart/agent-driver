@@ -84,8 +84,6 @@ impl Harness {
         Command::new(env!("CARGO_BIN_EXE_agent-driver"))
             .arg("--config")
             .arg(&self.config)
-            // Keep the session store inside the temp workspace, never the real $HOME.
-            .env("HOME", self.dir.path())
             .env("MOCK_LOG", &self.mock_log)
             .stderr(Stdio::piped())
             .output()
@@ -171,7 +169,6 @@ fn daemon_keeps_waiting_when_no_tasks_and_quit_is_false() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_agent-driver"))
         .arg("--config")
         .arg(&h.config)
-        .env("HOME", h.dir.path())
         .env("MOCK_LOG", &h.mock_log)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -258,7 +255,6 @@ fn task_header_selects_a_named_agent() {
     let out = Command::new(env!("CARGO_BIN_EXE_agent-driver"))
         .arg("--config")
         .arg(&config)
-        .env("HOME", dir.path())
         .stderr(Stdio::piped())
         .output()
         .unwrap();
@@ -284,104 +280,4 @@ fn task_header_selects_a_named_agent() {
         fs::read_to_string(dir.path().join("completed/001-special-prompted.md")).unwrap();
     assert!(!prompted.contains("agent-driver.agent"), "{prompted}");
     assert!(prompted.contains("# special task"), "{prompted}");
-}
-
-/// The session reported by the agent is stored after a task (surviving the restart of the
-/// daemon) and restored on the next run when `keep_context` is set (ADR-011).
-#[test]
-fn session_is_stored_across_runs_and_restored_when_keep_context() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::create_dir_all(dir.path().join("tasks")).unwrap();
-
-    // Mock agent behaving like cline: it logs its calls and prints a session summary tagged
-    // with the session id given through the environment.
-    let mock = dir.path().join("mock-cline.sh");
-    fs::write(
-        &mock,
-        "#!/bin/sh\necho \"call: $*\" >> \"$MOCK_LOG\"\necho \"Session Summary\"\necho \"  ID        $MOCK_SESSION_ID\"\necho \"  Continue  cline --id $MOCK_SESSION_ID\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&mock, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let mock_log = dir.path().join("mock.log");
-    let session_file = dir.path().join(".config/agent-driver/session.toml");
-    let config = dir.path().join("config.toml");
-    let write_config = |keep_context: bool| {
-        fs::write(
-            &config,
-            format!(
-                "quit = true\n\
-                 keep_context = {keep_context}\n\
-                 \n\
-                 [input]\n\
-                 kind = \"folder\"\n\
-                 [input.config]\n\
-                 folder = \"{}\"\n\
-                 \n\
-                 [output]\n\
-                 kind = \"folder\"\n\
-                 [output.config]\n\
-                 tasks = \"{}\"\n\
-                 completed = \"{}\"\n\
-                 \n\
-                 [agent]\n\
-                 kind = \"cline\"\n\
-                 [agent.config]\n\
-                 command = \"{}\"\n",
-                dir.path().join("tasks").display(),
-                dir.path().join("tasks").display(),
-                dir.path().join("completed").display(),
-                mock.display(),
-            ),
-        )
-        .unwrap();
-    };
-    let run = |session_id: &str| {
-        Command::new(env!("CARGO_BIN_EXE_agent-driver"))
-            .arg("--config")
-            .arg(&config)
-            // The session store lives under $HOME, redirected to the temp workspace.
-            .env("HOME", dir.path())
-            .env("MOCK_LOG", &mock_log)
-            .env("MOCK_SESSION_ID", session_id)
-            .stderr(Stdio::piped())
-            .output()
-            .unwrap()
-    };
-
-    // First run (fresh context by default): the reported session is stored for the next run.
-    write_config(false);
-    fs::write(dir.path().join("tasks/001-first.md"), "# first\n").unwrap();
-    let out = run("sess-42");
-    assert!(
-        out.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let calls = fs::read_to_string(&mock_log).unwrap();
-    assert!(
-        !calls.contains("--id"),
-        "fresh run restored a session: {calls}"
-    );
-    let stored = fs::read_to_string(&session_file).unwrap();
-    assert!(stored.contains("previous_session"), "{stored}");
-    assert!(stored.contains("sess-42"), "{stored}");
-
-    // Second run with `keep_context`: the stored session is restored through `--id`, and the
-    // session reported by this run replaces the stored one.
-    write_config(true);
-    fs::write(dir.path().join("tasks/002-second.md"), "# second\n").unwrap();
-    let out = run("sess-43");
-    assert!(
-        out.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let calls = fs::read_to_string(&mock_log).unwrap();
-    assert!(
-        calls.contains("--id sess-42"),
-        "session not restored: {calls}"
-    );
-    let stored = fs::read_to_string(&session_file).unwrap();
-    assert!(stored.contains("sess-43"), "{stored}");
 }

@@ -31,8 +31,7 @@ src/
     ├── mod.rs
     ├── runner.rs      daemon loop: poll input, run agent, finalize output or quit/sleep
     ├── header.rs      per-task override header (agent-driver.agent) parsing
-    ├── prompt.rs      prompted task file creation (verify/commit ending steps)
-    └── session.rs     session store: persist the agent session to restore across restarts
+    └── prompt.rs      prompted task file creation (verify/commit ending steps)
 ```
 
 ## Components and data flow
@@ -109,13 +108,6 @@ sequenceDiagram
   `[agents.<name>]` config sections). The `Agent` trait exposes `start`/`stop`: the runner
   starts an agent when first selected, stops it on quit or when a task switches to another one,
   and drops the header before prompting. See ADR-010 in [`adr/`](adr/).
-- **Context and session restore** — each task runs in a fresh agent context by default. The
-  agent reports the session it ran in (`Agent::session`, an opaque `SessionHandle`), which the
-  runner stores in `$HOME/.config/agent-driver/session.toml` after every task so it survives
-  restarts. With `keep_context = true`, the stored session (merged into the config as the
-  optional `previous_session` field) is restored when the agent that reported it starts
-  (`Agent::restore_session`); otherwise the agent is asked for a cleared context
-  (`Agent::clear_session`). See ADR-011 in [`adr/`](adr/).
 - **Prompted task file** — the task is not passed inline: an improved copy (`<name>-prompted.md`)
   is written to a temp file and the agent is asked to `read instruction in @<path>`. Ending
   instructions (verify, git commit) are appended to the copy based on config flags.
