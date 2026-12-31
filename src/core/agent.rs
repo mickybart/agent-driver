@@ -73,7 +73,7 @@ impl Agent for ClineAgent {
 
 /// Log captured agent output line by line under the dedicated "agent" target (ADR-005).
 fn echo_lines<R: Read>(reader: R) {
-    for line in std::io::BufReader::new(reader).lines().flatten() {
+    for line in std::io::BufReader::new(reader).lines().map_while(Result::ok) {
         tracing::info!(target: "agent", "{line}");
     }
 }
