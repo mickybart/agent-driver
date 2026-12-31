@@ -107,7 +107,8 @@ args = ["--thinking", "low", "{prompt}"]
 
 When a task requests a different agent, the daemon stops the currently running one and starts
 the requested agent (each agent is started once and reused across tasks). Agents are started
-on the first task and stopped when the program quits. See `AGENTS.md` ADR-010.
+on the first task and stopped when the program quits. See ADR-010 in
+[`docs/adr/`](docs/adr/).
 
 ## Context and session restore
 
@@ -122,8 +123,8 @@ session instead: the session is merged into the config at startup (as the option
 session — for the `cline` adapter, through the configurable `restore_args` command template
 with its `{session}` placeholder (default
 `["--thinking", "high", "--id", "{session}", "{prompt}"]`). Session tracking reads the summary
-from the captured agent output, so it requires `capture_output = true`. See `AGENTS.md`
-ADR-011.
+from the captured agent output, so it requires `capture_output = true`. See ADR-011 in
+[`docs/adr/`](docs/adr/).
 
 ## Logging
 
@@ -135,7 +136,8 @@ doing. Each task logs when it starts and when it finishes, with its duration.
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md) — architecture overview with diagrams
-- [AGENTS.md](AGENTS.md) — ADRs and instructions for AI agents working on this codebase
+- [docs/adr/](docs/adr/) — architecture decision records, one file per decision
+- [AGENTS.md](AGENTS.md) — instructions and ADR index for AI agents working on this codebase
 
 ## Development
 
