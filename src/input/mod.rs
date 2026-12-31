@@ -18,8 +18,6 @@ pub struct TaskQueue {
     tasks: Vec<PathBuf>,
 }
 
-// The daemon loop (core::runner) uses the rest of this API; the binary only scans for now.
-#[allow(dead_code)]
 impl TaskQueue {
     /// Scan `folder` and build the ordered task list.
     pub fn scan(folder: &Path) -> Result<Self, ScanError> {
@@ -46,11 +44,6 @@ impl TaskQueue {
         Ok(())
     }
 
-    /// The first pending task, if any.
-    pub fn next(&self) -> Option<&Path> {
-        self.tasks.first().map(PathBuf::as_path)
-    }
-
     /// Take the first pending task out of the queue (once it is being processed).
     pub fn pop_next(&mut self) -> Option<PathBuf> {
         if self.tasks.is_empty() {
@@ -58,21 +51,6 @@ impl TaskQueue {
         } else {
             Some(self.tasks.remove(0))
         }
-    }
-
-    /// Number of pending tasks.
-    pub fn len(&self) -> usize {
-        self.tasks.len()
-    }
-
-    /// Whether no task is pending.
-    pub fn is_empty(&self) -> bool {
-        self.tasks.is_empty()
-    }
-
-    /// The input folder this queue watches.
-    pub fn folder(&self) -> &Path {
-        &self.folder
     }
 }
 
@@ -132,8 +110,8 @@ mod tests {
         fs::create_dir(dir.path().join("002-nested.md")).unwrap();
 
         let queue = TaskQueue::scan(dir.path()).unwrap();
-        assert_eq!(queue.len(), 1);
-        assert_eq!(queue.next().unwrap(), dir.path().join("001-first.md"));
+        assert_eq!(queue.tasks.len(), 1);
+        assert_eq!(queue.tasks[0], dir.path().join("001-first.md"));
     }
 
     #[test]
@@ -141,15 +119,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         touch(dir.path(), "001-first.md");
         let mut queue = TaskQueue::scan(dir.path()).unwrap();
-        assert_eq!(queue.len(), 1);
+        assert_eq!(queue.tasks.len(), 1);
 
         touch(dir.path(), "000-zeroth.md");
         queue.refresh().unwrap();
-        assert_eq!(queue.len(), 2);
-        assert_eq!(
-            queue.next().unwrap(),
-            &dir.path().join("000-zeroth.md")
-        );
+        assert_eq!(queue.tasks.len(), 2);
+        assert_eq!(queue.tasks[0], dir.path().join("000-zeroth.md"));
     }
 
     #[test]
@@ -160,13 +135,13 @@ mod tests {
         let mut queue = TaskQueue::scan(dir.path()).unwrap();
 
         assert_eq!(queue.pop_next(), Some(dir.path().join("001-first.md")));
-        assert_eq!(queue.len(), 1);
-        assert!(!queue.is_empty());
+        assert_eq!(queue.tasks.len(), 1);
+        assert_eq!(queue.tasks[0], dir.path().join("002-second.md"));
 
         fs::remove_file(dir.path().join("001-first.md")).unwrap();
         fs::remove_file(dir.path().join("002-second.md")).unwrap();
         queue.refresh().unwrap();
-        assert!(queue.is_empty());
+        assert!(queue.tasks.is_empty());
         assert_eq!(queue.pop_next(), None);
     }
 

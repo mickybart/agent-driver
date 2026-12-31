@@ -1,8 +1,7 @@
 mod cli;
 mod config;
+mod core;
 mod input;
-
-use std::path::Path;
 
 use clap::Parser;
 
@@ -17,10 +16,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let cli = cli::Cli::parse();
     let config = config::AppConfig::load(&cli.config)?;
 
-    let queue = input::TaskQueue::scan(Path::new(&config.input_tasks))?;
-    println!("found {} task(s)", queue.len());
-    if let Some(first) = queue.next() {
-        println!("next task: {}", first.display());
-    }
+    let agent = core::agent::ClineAgent::new(config.agent.clone());
+    let mut runner = core::runner::Runner::new(agent, config)?;
+    runner.run_loop()?;
     Ok(())
 }
