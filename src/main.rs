@@ -2,10 +2,12 @@ mod cli;
 mod config;
 mod core;
 mod input;
+mod logging;
 
 use clap::Parser;
 
 fn main() {
+    logging::init();
     if let Err(err) = run() {
         eprintln!("agent-driver: {err}");
         std::process::exit(1);

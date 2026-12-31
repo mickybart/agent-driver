@@ -4,9 +4,10 @@
 use std::fs;
 use std::path::Path;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tempfile::NamedTempFile;
+use tracing::{error, info};
 
 use crate::config::AppConfig;
 use crate::core::prompt;
@@ -37,18 +38,62 @@ impl<A: Agent> Runner<A> {
     /// or until an agent or filesystem error stops the program (ADR-006).
     pub fn run_loop(&mut self) -> Result<(), RunnerError> {
         self.agent.prepare()?;
+        let mut idle = false;
         loop {
             self.queue.refresh()?;
             match self.queue.pop_next() {
-                Some(task) => self.process(&task)?,
+                Some(task) => {
+                    if idle {
+                        info!("new task detected");
+                        idle = false;
+                    }
+                    self.process(&task)?;
+                }
                 None if self.config.quit => return Ok(()),
-                None => sleep(POLL_INTERVAL),
+                None => {
+                    if !idle {
+                        info!("no more tasks, waiting for new ones (quit = false)");
+                        idle = true;
+                    }
+                    sleep(POLL_INTERVAL);
+                }
             }
         }
     }
 
-    /// Run one task through the agent, then archive it on success.
+    /// Run one task through the agent and archive it on success, logging the lifecycle.
     fn process(&mut self, task: &Path) -> Result<(), RunnerError> {
+        let name = task
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        info!(%name, "task started");
+        let started = Instant::now();
+
+        let result = self.run_task(task);
+        match result {
+            Ok(()) => {
+                info!(
+                    %name,
+                    elapsed = format_duration(started.elapsed()),
+                    "task finished"
+                );
+                Ok(())
+            }
+            Err(err) => {
+                error!(
+                    %name,
+                    elapsed = format_duration(started.elapsed()),
+                    "task failed: {err}"
+                );
+                Err(err)
+            }
+        }
+    }
+
+    /// Run one task: prompted copy, agent execution, archive.
+    fn run_task(&self, task: &Path) -> Result<(), RunnerError> {
         let ending = prompt::ending_steps(&self.config.agent);
         let prompted = prompt::write_prompted_copy(task, &ending)?;
         let instruction = prompt::instruction_for(prompted.path());
@@ -87,6 +132,15 @@ pub enum RunnerError {
 
     #[error("cannot access the filesystem: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// Human-readable duration for logs (e.g. "1.3s", "420ms").
+fn format_duration(duration: Duration) -> String {
+    if duration.as_secs() >= 1 {
+        format!("{:.1}s", duration.as_secs_f64())
+    } else {
+        format!("{}ms", duration.as_millis())
+    }
 }
 
 #[cfg(test)]
@@ -240,5 +294,11 @@ mod tests {
         let mut runner = Runner::new(agent, config(dir.path(), true, Default::default())).unwrap();
         runner.run_loop().unwrap();
         assert!(seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn durations_format_for_logs() {
+        assert_eq!(format_duration(Duration::from_millis(420)), "420ms");
+        assert_eq!(format_duration(Duration::from_millis(1300)), "1.3s");
     }
 }
