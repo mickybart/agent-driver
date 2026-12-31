@@ -41,10 +41,7 @@ pub fn instruction_for(task_file: &Path) -> String {
 
 /// Write the prompted copy of `task` (original content + ending steps) to a new temp file
 /// named after the task (e.g. `001-task-XXXX.md`) so the instruction stays readable.
-pub fn write_prompted_copy(
-    task: &Path,
-    ending_steps: &str,
-) -> Result<NamedTempFile, PromptError> {
+pub fn write_prompted_copy(task: &Path, ending_steps: &str) -> Result<NamedTempFile, PromptError> {
     let content = fs::read_to_string(task).map_err(|source| PromptError::Read {
         path: task.to_path_buf(),
         source,
@@ -127,12 +124,13 @@ mod tests {
         let file = write_prompted_copy(&task, "\n# Ending steps\n").unwrap();
         let content = fs::read_to_string(file.path()).unwrap();
         assert_eq!(content, "# My task\n\nDo the thing.\n\n# Ending steps\n");
-        assert!(file
-            .path()
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("001-task-"));
+        assert!(
+            file.path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("001-task-")
+        );
     }
 
     #[test]

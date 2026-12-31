@@ -9,6 +9,7 @@ pub const DEFAULT_LOG_LEVEL: &str = "info";
 pub fn init() {
     tracing_subscriber::fmt()
         .with_env_filter(filter(std::env::var("RUST_LOG").ok()))
+        .with_writer(std::io::stderr)
         .init();
 }
 
@@ -34,6 +35,9 @@ mod tests {
     fn rust_log_is_used_when_set() {
         let filter = filter(Some("debug,agent=trace".to_string()));
         let spec = filter.to_string();
-        assert!(spec.contains("debug") && spec.contains("agent=trace"), "{spec}");
+        assert!(
+            spec.contains("debug") && spec.contains("agent=trace"),
+            "{spec}"
+        );
     }
 }

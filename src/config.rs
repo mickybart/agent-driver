@@ -137,10 +137,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tasks = dir.path().join("tasks");
         fs::create_dir(&tasks).unwrap();
-        let content = format!(
-            "quit = true\ninput_tasks = \"{}\"\n",
-            tasks.display()
-        );
+        let content = format!("quit = true\ninput_tasks = \"{}\"\n", tasks.display());
         let config = AppConfig::load(&write_config(dir.path(), &content)).unwrap();
         assert!(config.quit);
         assert_eq!(config.input_tasks, tasks.display().to_string());
@@ -220,7 +217,10 @@ mod tests {
         assert_eq!(config.completed_tasks, "done");
         assert_eq!(config.agent.command, "my-agent");
         assert_eq!(config.agent.args, ["run", "{prompt}"].map(String::from));
-        assert_eq!(config.agent.pre_setup_command.as_deref(), Some("agent auth"));
+        assert_eq!(
+            config.agent.pre_setup_command.as_deref(),
+            Some("agent auth")
+        );
         assert!(!config.agent.include_verify);
         assert!(!config.agent.include_commit);
         assert!(!config.agent.capture_output);
@@ -231,7 +231,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tasks = dir.path().join("tasks");
         fs::create_dir(&tasks).unwrap();
-        let content = format!("input_tasks = \"{}\"\n\n[agent]\ncommand = \"cline\"\n", tasks.display());
+        let content = format!(
+            "input_tasks = \"{}\"\n\n[agent]\ncommand = \"cline\"\n",
+            tasks.display()
+        );
         let config = AppConfig::load(&write_config(dir.path(), &content)).unwrap();
 
         assert_eq!(config.agent.args, default_agent_args());

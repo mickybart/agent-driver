@@ -5,7 +5,10 @@ use std::cmp::Ordering;
 
 /// Return the leading number of a file name, if it starts with digits.
 fn leading_number(file_name: &str) -> Option<u64> {
-    let digits: String = file_name.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = file_name
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
     digits.parse().ok()
 }
 

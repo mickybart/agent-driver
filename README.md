@@ -76,3 +76,6 @@ doing. Each task logs when it starts and when it finishes, with its duration.
 cargo build
 cargo test
 ```
+
+Unit tests cover each module; the integration tests in `tests/` run the real binary end to end
+against a mock agent script (never the real cline).

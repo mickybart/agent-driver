@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use clap::Parser;
 
 #[derive(Debug, Parser)]
-#[command(version, about = "Daemon executing markdown task files sequentially through an AI coding agent.")]
+#[command(
+    version,
+    about = "Daemon executing markdown task files sequentially through an AI coding agent."
+)]
 pub struct Cli {
     /// Path of the TOML configuration file.
     #[arg(short, long)]

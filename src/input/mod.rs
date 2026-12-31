@@ -29,9 +29,7 @@ impl TaskQueue {
             .filter_map(|entry| entry.ok().map(|entry| entry.path()))
             .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "md"))
             .collect();
-        tasks.sort_by(|a, b| {
-            compare_task_names(&file_name(a), &file_name(b))
-        });
+        tasks.sort_by(|a, b| compare_task_names(&file_name(a), &file_name(b)));
         Ok(Self {
             folder: folder.to_path_buf(),
             tasks,
@@ -91,14 +89,15 @@ mod tests {
         touch(dir.path(), "unnumbered.md");
 
         let queue = TaskQueue::scan(dir.path()).unwrap();
-        let names: Vec<String> = queue
-            .tasks
-            .iter()
-            .map(|p| file_name(p))
-            .collect();
+        let names: Vec<String> = queue.tasks.iter().map(|p| file_name(p)).collect();
         assert_eq!(
             names,
-            ["001-first.md", "002-second.md", "010-tenth.md", "unnumbered.md"]
+            [
+                "001-first.md",
+                "002-second.md",
+                "010-tenth.md",
+                "unnumbered.md"
+            ]
         );
     }
 

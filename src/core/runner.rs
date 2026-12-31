@@ -228,10 +228,12 @@ mod tests {
         ] {
             assert!(completed.join(name).is_file(), "missing {name}");
         }
-        assert!(fs::read_dir(dir.path().join("tasks"))
-            .unwrap()
-            .next()
-            .is_none());
+        assert!(
+            fs::read_dir(dir.path().join("tasks"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
     }
 
     #[test]
@@ -261,8 +263,7 @@ mod tests {
             ..Default::default()
         };
         let agent = MockAgent::new();
-        let mut runner =
-            Runner::new(agent, config(dir.path(), true, agent_config)).unwrap();
+        let mut runner = Runner::new(agent, config(dir.path(), true, agent_config)).unwrap();
         runner.run_loop().unwrap();
 
         let prompted =
