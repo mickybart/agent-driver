@@ -1,0 +1,16 @@
+# Snippet for the `[agent]` section of the main config: the `cline` agent adapter.
+#
+# Runs `command` once per task as a separate process; the `{prompt}` placeholder in the
+# args is replaced by the instruction (`read instruction in @<path to the prompted file>`).
+[agent]
+kind = "cline"
+[agent.config]
+command = "cline"
+args = ["--thinking", "high", "{prompt}"]
+
+# Optional shell command run once before the first task (e.g. agent authentication).
+# pre_setup_command = 'cline auth -p openai -k "guest" -m "model.gguf" -b "http://127.0.0.1:10100/inference/v1"'
+
+# true (default): capture agent output and re-log it under the "agent" log target.
+# false: pass agent output through to the terminal.
+capture_output = true

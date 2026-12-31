@@ -5,10 +5,10 @@ edition = "2024"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-config = { version = "0.15", features = ["toml"] }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 thiserror = "2"
+toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

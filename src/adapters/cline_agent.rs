@@ -1,19 +1,67 @@
-//! `ClineAgent`: the reference [`Agent`] implementation running a configured command as a
-//! separate process and waiting for its completion (ADR-003).
+//! The `cline` agent adapter: the reference [`Agent`] implementation running a configured
+//! command as a separate process and waiting for its completion (ADR-003).
 
 use std::io::{BufRead, Read};
 use std::process::{Command, ExitStatus, Stdio};
 
-use crate::config::AgentConfig;
-use crate::core::{Agent, AgentError};
+use serde::Deserialize;
+
+use crate::contracts::agent::{Agent, AgentError};
+
+/// Specialized configuration of the `cline` agent adapter, mapped from the opaque
+/// `[agent.config]` section of the main config at startup.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClineAgentConfig {
+    /// Agent executable to run (e.g. `cline`).
+    #[serde(default = "default_agent_command")]
+    pub command: String,
+
+    /// Arguments passed to the agent; the placeholder `{prompt}` is replaced by the instruction.
+    #[serde(default = "default_agent_args")]
+    pub args: Vec<String>,
+
+    /// Optional shell command run once before the first task (e.g. agent authentication).
+    pub pre_setup_command: Option<String>,
+
+    /// Capture agent output and log it (instead of passing it through to the terminal).
+    #[serde(default = "default_true")]
+    pub capture_output: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_agent_command() -> String {
+    "cline".to_string()
+}
+
+fn default_agent_args() -> Vec<String> {
+    ["--thinking", "high", "{prompt}"]
+        .iter()
+        .map(|arg| (*arg).to_string())
+        .collect()
+}
+
+impl Default for ClineAgentConfig {
+    fn default() -> Self {
+        Self {
+            command: default_agent_command(),
+            args: default_agent_args(),
+            pre_setup_command: None,
+            capture_output: true,
+        }
+    }
+}
 
 /// Runs the configured agent command (cline by default) in its own process.
 pub struct ClineAgent {
-    config: AgentConfig,
+    config: ClineAgentConfig,
 }
 
 impl ClineAgent {
-    pub fn new(config: AgentConfig) -> Self {
+    pub fn new(config: ClineAgentConfig) -> Self {
         Self { config }
     }
 
@@ -73,7 +121,10 @@ impl Agent for ClineAgent {
 
 /// Log captured agent output line by line under the dedicated "agent" target (ADR-005).
 fn echo_lines<R: Read>(reader: R) {
-    for line in std::io::BufReader::new(reader).lines().map_while(Result::ok) {
+    for line in std::io::BufReader::new(reader)
+        .lines()
+        .map_while(Result::ok)
+    {
         tracing::info!(target: "agent", "{line}");
     }
 }
@@ -95,12 +146,12 @@ mod tests {
 
     use super::*;
 
-    fn sh(args: &[&str]) -> AgentConfig {
-        AgentConfig {
+    fn sh(args: &[&str]) -> ClineAgentConfig {
+        ClineAgentConfig {
             command: "/bin/sh".to_string(),
             args: args.iter().map(|arg| (*arg).to_string()).collect(),
             capture_output: false,
-            ..AgentConfig::default()
+            ..ClineAgentConfig::default()
         }
     }
 
@@ -124,7 +175,7 @@ mod tests {
     fn prompt_placeholder_is_replaced_in_args() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("received.txt");
-        let config = AgentConfig {
+        let config = ClineAgentConfig {
             command: "/bin/sh".to_string(),
             args: vec![
                 "-c".to_string(),
@@ -132,7 +183,7 @@ mod tests {
                 "{prompt}".to_string(),
             ],
             capture_output: false,
-            ..AgentConfig::default()
+            ..ClineAgentConfig::default()
         };
         ClineAgent::new(config)
             .run("read instruction in @/tmp/task.md")
@@ -147,9 +198,9 @@ mod tests {
     fn prepare_runs_the_pre_setup_command() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("prepared");
-        let config = AgentConfig {
+        let config = ClineAgentConfig {
             pre_setup_command: Some(format!("touch {}", marker.display())),
-            ..AgentConfig::default()
+            ..ClineAgentConfig::default()
         };
         ClineAgent::new(config).prepare().unwrap();
         assert!(marker.exists());
@@ -157,19 +208,33 @@ mod tests {
 
     #[test]
     fn prepare_without_pre_setup_is_ok() {
-        ClineAgent::new(AgentConfig::default()).prepare().unwrap();
+        ClineAgent::new(ClineAgentConfig::default())
+            .prepare()
+            .unwrap();
     }
 
     #[test]
     fn failing_pre_setup_is_reported() {
-        let config = AgentConfig {
+        let config = ClineAgentConfig {
             pre_setup_command: Some("exit 7".to_string()),
-            ..AgentConfig::default()
+            ..ClineAgentConfig::default()
         };
         let err = ClineAgent::new(config).prepare().unwrap_err();
         assert!(
             matches!(err, AgentError::NonZeroExit { code: Some(7), .. }),
             "{err}"
         );
+    }
+
+    #[test]
+    fn config_defaults_to_cline() {
+        let config = ClineAgentConfig::default();
+        assert_eq!(config.command, "cline");
+        assert_eq!(
+            config.args,
+            ["--thinking", "high", "{prompt}"].map(String::from)
+        );
+        assert!(config.capture_output);
+        assert_eq!(config.pre_setup_command, None);
     }
 }

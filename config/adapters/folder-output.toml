@@ -1,0 +1,10 @@
+# Snippet for the `[output]` section of the main config: the `folder` output adapter.
+#
+# On success, moves the task file from `tasks` to the `completed` folder, together with
+# the prompted copy (`<stem>-prompted.md`). `tasks` should match the folder of the
+# selected input adapter.
+[output]
+kind = "folder"
+[output.config]
+tasks = "./tasks"
+completed = "./completed"

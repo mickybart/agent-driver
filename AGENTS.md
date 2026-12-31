@@ -66,3 +66,39 @@ On success both the original task and the prompted copy are moved into the confi
 `completed_tasks` folder (the copy gets the `-prompted` suffix to avoid collisions).
 *Reason*: keeps an auditable history of what ran, and removes the task from the input folder so
 it is not picked up again.
+
+### ADR-008 — Contracts defined apart from adapter implementations
+
+Every trait the daemon core relies on (`Agent`, `Input`, `Output`) is defined in
+`src/contracts/`, while the concrete implementations live in `src/adapters/` and are selected
+at startup by a `kind` in the main config.
+
+- `Input::poll()` provides work items (`Task { id, content }`) from any source — folder scan
+  today, GitHub issues / Jira tickets later.
+- `Output::finalize(task, artifacts)` performs the end-of-task side effects — the folder
+  adapter moves the task file to the completed folder (what the runner used to call `archive`).
+- The method names must not collide between the two traits, and must stay file-agnostic, so a
+  single adapter (like the folder one) can implement both sides and non-file sources remain
+  possible.
+
+*Reason*: split the definitions from the supported implementations so new adapters can be
+added without touching the core.
+
+### ADR-009 — Adapters own their configuration; example configs in `config/`
+
+The main config selects each adapter with a `kind` plus an *opaque* `config` table kept as a
+raw `toml::Value` (`AdapterSpec`); the selected adapter deserializes it into its own
+specialized struct (e.g. `FolderInputConfig`, `ClineAgentConfig`) at runtime via
+`AdapterSpec::deserialize`.
+
+*Reason*: every adapter needs different settings (a folder scan needs a folder, a GitHub
+issues adapter would need a repository and a token) and the program should not know every
+adapter schema. *Consequence*: the `config` crate is replaced by the `toml` crate directly,
+because the adapter sections must be kept as typed-but-unmapped TOML values.
+
+Prompt-level flags (`include_verify`, `include_commit`) moved to the top level of the main
+config since they are not agent-specific.
+
+Ready-to-paste example configs live in the `config/` folder of the repository: a full
+`config/agent-driver.toml` plus one snippet per supported adapter in `config/adapters/`,
+instead of relying only on the README which would grow with every new adapter.

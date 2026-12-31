@@ -1,0 +1,8 @@
+# Snippet for the `[input]` section of the main config: the `folder` input adapter.
+#
+# Scans `folder` for `*.md` task files and provides them one by one in numeric-prefix
+# order (`001-first.md` before `002-second.md`; unnumbered files run last, by name).
+[input]
+kind = "folder"
+[input.config]
+folder = "./tasks"

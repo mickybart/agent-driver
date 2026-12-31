@@ -9,15 +9,17 @@ it up, run it, and commit the result.
 
 ## How it works
 
-1. Tasks are plain markdown files in the `input_tasks` folder, one file per task. A numeric
-   prefix orders them: `001-first.md`, `002-second.md`, ...
-2. The daemon polls the folder and picks the first (lowest-numbered) task.
+1. Tasks are plain markdown files in the input folder configured via the `folder` input
+   adapter, one file per task. A numeric prefix orders them: `001-first.md`, `002-second.md`,
+   ...
+2. The daemon polls the input and picks the first (lowest-numbered) task.
 3. The task is copied to a temporary *prompted* file that may be extended with ending
    instructions (verify the work, git commit it), depending on configuration.
 4. The agent (cline) is launched with the instruction `read instruction in @<path to the
    prompted file>`, after an optional pre-setup command (e.g. agent authentication).
 5. On success, both the original task and the prompted copy (`<name>-prompted.md`) are moved
-   to the `completed_tasks` folder, and the daemon continues with the next task.
+   to the completed folder configured via the `folder` output adapter, and the daemon
+   continues with the next task.
 6. When no task is left, the daemon either sleeps and waits for new tasks, or quits, based on
    the `quit` config option.
 7. If the agent fails (non-zero exit status), the daemon logs an error and quits.
@@ -29,34 +31,50 @@ cargo build --release
 ./target/release/agent-driver --config /path/to/config.toml
 ```
 
-Example `config.toml`:
+The program is built around three *contracts* — `Input` (where tasks come from), `Output`
+(what happens when a task succeeded) and `Agent` (what executes the tasks) — each selected
+in the config by a `kind` and implemented by adapters. Example `config.toml`:
 
 ```toml
 # Quit when no task is left instead of sleeping forever.
 quit = false
 
-# Folder scanned for *.md task files, executed in numeric order.
-input_tasks = "./tasks"
+# Append ending instructions to each task prompt.
+include_verify = true
+include_commit = true
 
-# Folder where completed tasks are moved.
-completed_tasks = "./completed"
+# Where tasks come from: scan a folder for *.md task files, executed in numeric order.
+[input]
+kind = "folder"
+[input.config]
+folder = "./tasks"
+
+# What happens on success: move the task file to the completed folder.
+[output]
+kind = "folder"
+[output.config]
+tasks = "./tasks"
+completed = "./completed"
 
 [agent]
 # Agent command and arguments. The placeholder {prompt} is replaced by the instruction.
+kind = "cline"
+[agent.config]
 command = "cline"
 args = ["--thinking", "high", "{prompt}"]
 
 # Optional shell command run before the first task (e.g. agent authentication).
 # pre_setup_command = 'cline auth -p openai -k "guest" -m "model.gguf" -b "http://127.0.0.1:10100/inference/v1"'
 
-# Append ending instructions to each task prompt.
-include_verify = true
-include_commit = true
-
 # true (default): capture agent output and re-log it under the "agent" target.
 # false: pass agent output through to the terminal.
 capture_output = true
 ```
+
+Each adapter reads its own configuration from the opaque `[...config]` table, so adapters
+can have totally different settings. Ready-to-paste examples live in the
+[`config/`](config) folder: a full `agent-driver.toml` plus one snippet per supported
+adapter in `config/adapters/`.
 
 ## Logging
 

@@ -1,0 +1,42 @@
+# Example configuration for agent-driver.
+#
+# The main config only holds the daemon settings and the *selection* of the adapters to
+# use (ADR-008). Each adapter section has a `kind` and an opaque `config` table whose
+# schema is known only by the selected adapter, which maps it at runtime.
+#
+# Ready-to-paste snippets for every supported adapter live in the `adapters/` folder.
+
+# Quit the daemon when no task is left instead of sleeping and waiting.
+quit = false
+
+# Append ending instructions to each task prompt (ADR-004).
+include_verify = true
+include_commit = true
+
+# Where the tasks come from: the `folder` adapter scans a folder of `*.md` task files.
+[input]
+kind = "folder"
+[input.config]
+folder = "./tasks"
+
+# What happens when a task succeeded: the `folder` adapter moves the task file to the
+# completed folder (its `tasks` folder should match the input adapter's folder).
+[output]
+kind = "folder"
+[output.config]
+tasks = "./tasks"
+completed = "./completed"
+
+# Which agent executes the tasks: the `cline` adapter runs a command per task.
+[agent]
+kind = "cline"
+[agent.config]
+command = "cline"
+args = ["--thinking", "high", "{prompt}"]
+
+# Optional shell command run before the first task (e.g. agent authentication).
+# pre_setup_command = 'cline auth -p openai -k "guest" -m "model.gguf" -b "http://127.0.0.1:10100/inference/v1"'
+
+# true (default): capture agent output and re-log it under the "agent" target.
+# false: pass agent output through to the terminal.
+capture_output = true

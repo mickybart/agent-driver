@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
@@ -39,10 +39,21 @@ impl Harness {
             &config,
             format!(
                 "quit = {quit}\n\
-                 input_tasks = \"{tasks}\"\n\
-                 completed_tasks = \"{completed}\"\n\
+                 \n\
+                 [input]\n\
+                 kind = \"folder\"\n\
+                 [input.config]\n\
+                 folder = \"{tasks}\"\n\
+                 \n\
+                 [output]\n\
+                 kind = \"folder\"\n\
+                 [output.config]\n\
+                 tasks = \"{tasks}\"\n\
+                 completed = \"{completed}\"\n\
                  \n\
                  [agent]\n\
+                 kind = \"cline\"\n\
+                 [agent.config]\n\
                  command = \"{mock}\"\n\
                  args = [\"--thinking\", \"high\", \"{{prompt}}\"]\n\
                  pre_setup_command = \"echo pre-setup >> {log}\"\n",
