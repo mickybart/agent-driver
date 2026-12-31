@@ -1,0 +1,36 @@
+# Configuration used by the e2e test (tests/e2e.rs).
+#
+# This config is stored as a fixture and *updated during the test setup*: the `{input}`,
+# `{output}` and `{work}` placeholders below are replaced by the temporary folders of the
+# run (input task folder, output/completed folder, project location).
+#
+# It drives the real cline CLI, so it expects cline to be already configured
+# (authentication, model, ...) beforehand: this is why the e2e test is ignored by default.
+
+# Quit as soon as the task list is drained (the run is finite).
+quit = true
+
+# Each task prompt ends with the verification and the git commit instructions.
+include_verify = true
+include_commit = true
+
+# The tasks come from the temporary input folder seeded from the fixtures.
+[input]
+kind = "folder"
+[input.config]
+folder = "{input}"
+
+# Completed tasks (and their prompted copies) land in the temporary output folder.
+[output]
+kind = "folder"
+[output.config]
+tasks = "{input}"
+completed = "{output}"
+
+# The real cline agent, thinking set to low. No pre_setup_command: the e2e test expects
+# cline to be already configured to support it.
+[agent]
+kind = "cline"
+[agent.config]
+command = "cline"
+args = ["--thinking", "low", "{prompt}"]

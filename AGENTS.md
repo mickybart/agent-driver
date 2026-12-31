@@ -10,10 +10,12 @@ Instructions and architectural decisions for AI agents (and humans) working on t
   tests in `tests/` which use a mock agent script (never the real cline).
 - Build/test with:
   ```sh
-  cargo build
-  cargo test
-  cargo fmt --check
+  make build
+  make test
+  make fmt
   ```
+- End-to-end behavior against the real cline CLI is covered by the ignored e2e tests in
+  `tests/e2e.rs` (run them with `make e2e`; cline must be configured beforehand).
 - Do not add heavy dependencies without recording the reason as a new ADR in `docs/adr/`.
 
 ## Architecture Decision Records

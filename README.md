@@ -127,4 +127,37 @@ cargo test
 ```
 
 Unit tests cover each module; the integration tests in `tests/` run the real binary end to end
-against a mock agent script (never the real cline).
+against a mock agent script (never the real cline). A `Makefile` wraps the regular commands:
+
+```sh
+make build   # build the project
+make run     # run the daemon with the example config
+make test    # unit + integration tests (e2e ignored)
+make e2e     # the real end-to-end tests (see below)
+make fmt     # format the code
+make lint    # clippy on all targets
+```
+
+## End-to-end tests
+
+The e2e tests in `tests/e2e.rs` are the *real* ones: they run the daemon through the real
+[Cline](https://cline.bot) CLI on a hello world scenario (create a `hello-e2e` cargo binary,
+document it, add a clap `--name` option), one task per markdown fixture in
+`tests/fixtures/e2e/tasks/`. The run uses the cline agent with `--thinking low`, quits once
+done, verifies and commits each task, and works entirely in temporary input/output/work
+folders.
+
+They are **ignored by default** because they expect cline to be already configured
+(authentication, model, ...) beforehand — no pre-setup command is run. To run them:
+
+```sh
+# with cline configured (e.g. `cline auth -p ... -k ... -m ... -b ...`)
+make e2e
+# or equivalently
+cargo test --test e2e -- --ignored --nocapture --test-threads=1
+```
+
+When the run completes, the input folder is empty and the output folder holds all prompt
+results (the archived tasks and their prompted copies). The produced `hello-e2e` code is
+checked only for its key artifacts (required files, clap usage), since the exact code each
+model writes is not deterministic.
