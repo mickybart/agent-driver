@@ -24,9 +24,10 @@ pub struct ClineAgentConfig {
     /// Optional shell command run once before the first task (e.g. agent authentication).
     pub pre_setup_command: Option<String>,
 
-    /// Capture agent output and log it (instead of passing it through to the terminal).
+    /// Capture agent stdout and log it (instead of discarding it). The agent stderr is
+    /// always captured and logged as errors, this flag only controls the stdout logging.
     #[serde(default = "default_true")]
-    pub capture_output: bool,
+    pub capture_stdout: bool,
 }
 
 fn default_true() -> bool {
@@ -50,7 +51,7 @@ impl Default for ClineAgentConfig {
             command: default_agent_command(),
             args: default_agent_args(),
             pre_setup_command: None,
-            capture_output: true,
+            capture_stdout: true,
         }
     }
 }
@@ -101,36 +102,52 @@ impl Agent for ClineAgent {
 
     fn run(&self, instruction: &str) -> Result<(), AgentError> {
         let mut command = self.build(instruction);
-        if self.config.capture_output {
-            command.stdout(Stdio::piped()).stderr(Stdio::piped());
-            let mut child = command.spawn().map_err(AgentError::Spawn)?;
-
-            // Drain stderr on its own thread so a full pipe cannot deadlock the agent.
-            let stderr = child.stderr.take();
-            let drain = stderr.map(|pipe| std::thread::spawn(move || echo_lines(pipe)));
-            if let Some(stdout) = child.stdout.take() {
-                echo_lines(stdout);
-            }
-
-            let status = child.wait().map_err(AgentError::Wait)?;
-            if let Some(handle) = drain {
-                let _ = handle.join();
-            }
-            check_status(status, &self.config.command)
+        // The stderr is always captured so failures can be logged as errors; the stdout
+        // is only captured when `capture_stdout` is on, otherwise it goes to /dev/null.
+        command.stderr(Stdio::piped());
+        if self.config.capture_stdout {
+            command.stdout(Stdio::piped());
         } else {
-            let status = command.status().map_err(AgentError::Spawn)?;
-            check_status(status, &self.config.command)
+            command.stdout(Stdio::null());
         }
+        let mut child = command.spawn().map_err(AgentError::Spawn)?;
+
+        // Drain each pipe on its own thread so a full pipe cannot deadlock the agent; the
+        // program blocks on the child wait while the threads log the output.
+        let stdout_drain = child
+            .stdout
+            .take()
+            .map(|pipe| std::thread::spawn(move || echo_stdout_lines(pipe)));
+        let stderr_drain = child
+            .stderr
+            .take()
+            .map(|pipe| std::thread::spawn(move || echo_stderr_lines(pipe)));
+
+        let status = child.wait().map_err(AgentError::Wait)?;
+        for drain in [stdout_drain, stderr_drain].into_iter().flatten() {
+            let _ = drain.join();
+        }
+        check_status(status, &self.config.command)
     }
 }
 
-/// Log captured agent output line by line under the dedicated "agent" target (ADR-005).
-fn echo_lines<R: Read>(reader: R) {
+/// Log captured agent stdout line by line under the dedicated "agent" target (ADR-005).
+fn echo_stdout_lines<R: Read>(reader: R) {
     for line in std::io::BufReader::new(reader)
         .lines()
         .map_while(Result::ok)
     {
         tracing::info!(target: "agent", "{line}");
+    }
+}
+
+/// Log captured agent stderr line by line at error level: the agent reports failures there.
+fn echo_stderr_lines<R: Read>(reader: R) {
+    for line in std::io::BufReader::new(reader)
+        .lines()
+        .map_while(Result::ok)
+    {
+        tracing::error!(target: "agent", "{line}");
     }
 }
 
@@ -155,7 +172,7 @@ mod tests {
         ClineAgentConfig {
             command: "/bin/sh".to_string(),
             args: args.iter().map(|arg| (*arg).to_string()).collect(),
-            capture_output: false,
+            capture_stdout: false,
             ..ClineAgentConfig::default()
         }
     }
@@ -187,7 +204,7 @@ mod tests {
                 format!("printf '%s' \"$0\" > {}", out.display()),
                 "{prompt}".to_string(),
             ],
-            capture_output: false,
+            capture_stdout: false,
             ..ClineAgentConfig::default()
         };
         ClineAgent::new(config)
@@ -244,7 +261,7 @@ mod tests {
             config.args,
             ["--thinking", "high", "{prompt}"].map(String::from)
         );
-        assert!(config.capture_output);
+        assert!(config.capture_stdout);
         assert_eq!(config.pre_setup_command, None);
     }
 }

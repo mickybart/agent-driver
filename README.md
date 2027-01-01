@@ -66,9 +66,9 @@ args = ["--thinking", "high", "{prompt}"]
 # Optional shell command run before the first task (e.g. agent authentication).
 # pre_setup_command = 'cline auth -p openai -k "guest" -m "model.gguf" -b "http://127.0.0.1:10100/inference/v1"'
 
-# true (default): capture agent output and re-log it under the "agent" target.
-# false: pass agent output through to the terminal.
-capture_output = true
+# true (default): capture agent stdout and re-log it under the "agent" target.
+# false: discard agent stdout. The agent stderr is always captured and logged as errors.
+capture_stdout = true
 ```
 
 Each adapter reads its own configuration from the opaque `[...config]` table, so adapters
