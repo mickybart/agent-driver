@@ -174,7 +174,14 @@ make test    # unit + integration tests (e2e ignored)
 make e2e     # the real end-to-end tests (see below)
 make fmt     # format the code
 make lint    # clippy on all targets
+make deny    # license, advisory, ban and source checks (cargo deny)
 ```
+
+## License
+
+`agent-driver` is free software licensed under the **GNU General Public License v3 or
+later** — see [LICENSE](LICENSE). All current dependencies use licenses compatible with
+it; `make deny` (cargo-deny) enforces this on every dependency.
 
 ## End-to-end tests
 

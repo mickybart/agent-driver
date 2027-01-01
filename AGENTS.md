@@ -13,7 +13,13 @@ Instructions and architectural decisions for AI agents (and humans) working on t
   make build
   make test
   make fmt
+  make deny
   ```
+- The project is licensed **GPLv3-or-later** (see [LICENSE](LICENSE) and ADR-012). Every
+  new Rust source file must start with the project's short GPLv3 copyright header, and any
+  new dependency must use a license compatible with GPLv3 — `make deny` (cargo-deny)
+  enforces it and fails on unreviewed licenses: review the license for GPL compatibility
+  before adding it to the `deny.toml` allow list.
 - End-to-end behavior against the real cline CLI is covered by the ignored e2e tests in
   `tests/e2e.rs` (run them with `make e2e`; cline must be configured beforehand).
 - Do not add heavy dependencies without recording the reason as a new ADR in `docs/adr/`.
@@ -40,4 +46,5 @@ replaces an earlier one, mark the old ADR `Superseded by NNN` and set
 | [009](docs/adr/009-adapters-own-configuration.md) | Adapters own their configuration; example configs in `config/` | Accepted | adapter configuration |
 | [010](docs/adr/010-agents-selected-per-task.md) | Agents are selected per task; input/output are fixed at startup | Accepted | agent selection |
 | [011](docs/adr/011-optional-sandbox-via-docker-container.md) | Optional sandbox running the agent in a docker compatible container | Accepted | sandbox, isolation |
+| [012](docs/adr/012-gplv3-license.md) | GPLv3 license and cargo-deny enforcement | Accepted | license, verification |
 

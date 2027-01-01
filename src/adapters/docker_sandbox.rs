@@ -1,3 +1,19 @@
+// agent-driver
+// Copyright (C) 2027 pygoscelis.org
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
 //! The `docker` sandbox adapter (ADR-011): the [`Sandbox`] implementation running agent
 //! commands inside an **already running** container of a docker compatible runtime (podman,
 //! docker, ...) through its daemon API, using the bollard crate.
