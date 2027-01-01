@@ -1,8 +1,10 @@
 //! The `cline` agent adapter: the reference [`Agent`] implementation running a configured
-//! command as a separate process and waiting for its completion (ADR-003).
+//! command as a separate async process and waiting for its completion (ADR-003).
 
-use std::io::{BufRead, Read};
-use std::process::{Command, ExitStatus, Stdio};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+// tokio's process types take/return the std ones for these (no tokio re-export).
+use std::process::{ExitStatus, Stdio};
 
 use serde::Deserialize;
 
@@ -92,14 +94,16 @@ impl ClineAgent {
     }
 }
 
+#[async_trait::async_trait]
 impl Agent for ClineAgent {
-    fn start(&self) -> Result<(), AgentError> {
+    async fn start(&self) -> Result<(), AgentError> {
         // Run the pre-setup commands in order, stopping at the first failure: they prepare
         // the agent (e.g. authentication) before any task reaches it.
         for entry in &self.config.pre_setup_commands {
             let status = Command::new(&entry.command)
                 .args(&entry.args)
                 .status()
+                .await
                 .map_err(AgentError::Spawn)?;
             check_status(status, &entry.command)?;
         }
@@ -107,11 +111,11 @@ impl Agent for ClineAgent {
     }
 
     // ClineAgent keeps no state between tasks, so stopping it does nothing.
-    fn stop(&self) -> Result<(), AgentError> {
+    async fn stop(&self) -> Result<(), AgentError> {
         Ok(())
     }
 
-    fn run(&self, instruction: &str) -> Result<(), AgentError> {
+    async fn run(&self, instruction: &str) -> Result<(), AgentError> {
         let mut command = self.build(instruction);
         // The stderr is always captured so failures can be logged as errors; the stdout
         // is only captured when `capture_stdout` is on, otherwise it goes to /dev/null.
@@ -123,41 +127,37 @@ impl Agent for ClineAgent {
         }
         let mut child = command.spawn().map_err(AgentError::Spawn)?;
 
-        // Drain each pipe on its own thread so a full pipe cannot deadlock the agent; the
-        // program blocks on the child wait while the threads log the output.
+        // Drain each pipe on its own task so a full pipe cannot deadlock the agent; the
+        // program blocks on the child wait while the tasks log the output.
         let stdout_drain = child
             .stdout
             .take()
-            .map(|pipe| std::thread::spawn(move || echo_stdout_lines(pipe)));
+            .map(|pipe| tokio::spawn(echo_stdout_lines(pipe)));
         let stderr_drain = child
             .stderr
             .take()
-            .map(|pipe| std::thread::spawn(move || echo_stderr_lines(pipe)));
+            .map(|pipe| tokio::spawn(echo_stderr_lines(pipe)));
 
-        let status = child.wait().map_err(AgentError::Wait)?;
+        let status = child.wait().await.map_err(AgentError::Wait)?;
         for drain in [stdout_drain, stderr_drain].into_iter().flatten() {
-            let _ = drain.join();
+            let _ = drain.await;
         }
         check_status(status, &self.config.command)
     }
 }
 
 /// Log captured agent stdout line by line under the dedicated "agent" target (ADR-005).
-fn echo_stdout_lines<R: Read>(reader: R) {
-    for line in std::io::BufReader::new(reader)
-        .lines()
-        .map_while(Result::ok)
-    {
+async fn echo_stdout_lines<R: tokio::io::AsyncRead + Unpin>(reader: R) {
+    let mut lines = BufReader::new(reader).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
         tracing::info!(target: "agent", "{line}");
     }
 }
 
 /// Log captured agent stderr line by line at error level: the agent reports failures there.
-fn echo_stderr_lines<R: Read>(reader: R) {
-    for line in std::io::BufReader::new(reader)
-        .lines()
-        .map_while(Result::ok)
-    {
+async fn echo_stderr_lines<R: tokio::io::AsyncRead + Unpin>(reader: R) {
+    let mut lines = BufReader::new(reader).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
         tracing::error!(target: "agent", "{line}");
     }
 }
@@ -188,24 +188,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn successful_agent_exits_ok() {
+    #[tokio::test]
+    async fn successful_agent_exits_ok() {
         let agent = ClineAgent::new(sh(&["-c", "exit 0"]));
-        assert!(agent.run("anything").is_ok());
+        assert!(agent.run("anything").await.is_ok());
     }
 
-    #[test]
-    fn failing_agent_reports_the_exit_code() {
+    #[tokio::test]
+    async fn failing_agent_reports_the_exit_code() {
         let agent = ClineAgent::new(sh(&["-c", "exit 3"]));
-        let err = agent.run("anything").unwrap_err();
+        let err = agent.run("anything").await.unwrap_err();
         assert!(
             matches!(err, AgentError::NonZeroExit { code: Some(3), .. }),
             "{err}"
         );
     }
 
-    #[test]
-    fn prompt_placeholder_is_replaced_in_args() {
+    #[tokio::test]
+    async fn prompt_placeholder_is_replaced_in_args() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("received.txt");
         let config = ClineAgentConfig {
@@ -220,6 +220,7 @@ mod tests {
         };
         ClineAgent::new(config)
             .run("read instruction in @/tmp/task.md")
+            .await
             .unwrap();
         assert_eq!(
             fs::read_to_string(out).unwrap(),
@@ -227,8 +228,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn start_runs_the_pre_setup_commands_in_order() {
+    #[tokio::test]
+    async fn start_runs_the_pre_setup_commands_in_order() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("prepared");
         let order = dir.path().join("order.txt");
@@ -255,7 +256,7 @@ mod tests {
             ],
             ..ClineAgentConfig::default()
         };
-        ClineAgent::new(config).start().unwrap();
+        ClineAgent::new(config).start().await.unwrap();
         assert!(marker.exists());
         assert_eq!(
             fs::read_to_string(order).unwrap(),
@@ -264,20 +265,24 @@ mod tests {
         );
     }
 
-    #[test]
-    fn start_without_pre_setup_commands_is_ok() {
+    #[tokio::test]
+    async fn start_without_pre_setup_commands_is_ok() {
         ClineAgent::new(ClineAgentConfig::default())
             .start()
+            .await
             .unwrap();
     }
 
-    #[test]
-    fn stop_does_nothing() {
-        ClineAgent::new(ClineAgentConfig::default()).stop().unwrap();
+    #[tokio::test]
+    async fn stop_does_nothing() {
+        ClineAgent::new(ClineAgentConfig::default())
+            .stop()
+            .await
+            .unwrap();
     }
 
-    #[test]
-    fn failing_pre_setup_is_reported() {
+    #[tokio::test]
+    async fn failing_pre_setup_is_reported() {
         let config = ClineAgentConfig {
             pre_setup_commands: vec![PreSetupCommand {
                 command: "/bin/sh".to_string(),
@@ -285,7 +290,7 @@ mod tests {
             }],
             ..ClineAgentConfig::default()
         };
-        let err = ClineAgent::new(config).start().unwrap_err();
+        let err = ClineAgent::new(config).start().await.unwrap_err();
         assert!(
             matches!(err, AgentError::NonZeroExit { code: Some(7), .. }),
             "{err}"

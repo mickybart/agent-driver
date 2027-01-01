@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use tracing::{error, info};
@@ -66,15 +65,15 @@ impl<I: Input, O: Output> Runner<I, O> {
 
     /// Main daemon loop: process tasks until the input is empty and we must quit,
     /// or until an agent or adapter error stops the program (ADR-006).
-    pub fn run_loop(&mut self) -> Result<(), RunnerError> {
+    pub async fn run_loop(&mut self) -> Result<(), RunnerError> {
         let mut idle = false;
-        let result = self.loop_until_end(&mut idle);
+        let result = self.loop_until_end(&mut idle).await;
         // Stop the running agent when we quit the program (ADR-010).
-        self.stop_agent()?;
+        self.stop_agent().await?;
         result
     }
 
-    fn loop_until_end(&mut self, idle: &mut bool) -> Result<(), RunnerError> {
+    async fn loop_until_end(&mut self, idle: &mut bool) -> Result<(), RunnerError> {
         loop {
             match self.input.poll()? {
                 Some(task) => {
@@ -82,7 +81,7 @@ impl<I: Input, O: Output> Runner<I, O> {
                         info!("new task detected");
                         *idle = false;
                     }
-                    self.process(&task)?;
+                    self.process(&task).await?;
                 }
                 None if self.quit => return Ok(()),
                 None => {
@@ -90,18 +89,18 @@ impl<I: Input, O: Output> Runner<I, O> {
                         info!("no more tasks, waiting for new ones (quit = false)");
                         *idle = true;
                     }
-                    sleep(POLL_INTERVAL);
+                    tokio::time::sleep(POLL_INTERVAL).await;
                 }
             }
         }
     }
 
     /// Stop the currently running agent, if any (ADR-010).
-    fn stop_agent(&mut self) -> Result<(), RunnerError> {
+    async fn stop_agent(&mut self) -> Result<(), RunnerError> {
         if let Some(name) = self.active_agent.take() {
             info!(agent = %name, "stopping the agent");
             if let Some(agent) = self.agents.get(&name) {
-                agent.stop()?;
+                agent.stop().await?;
             }
         }
         Ok(())
@@ -111,7 +110,7 @@ impl<I: Input, O: Output> Runner<I, O> {
     /// uses the default agent, a task with a header uses the named one. When the requested
     /// agent differs from the currently running one, the current agent is stopped and the
     /// requested one is started (each agent is started at most once, then reused).
-    fn select_agent(&mut self, requested: Option<&str>) -> Result<(), RunnerError> {
+    async fn select_agent(&mut self, requested: Option<&str>) -> Result<(), RunnerError> {
         // A header may explicitly name the default agent; treat both as the default.
         let target = match requested {
             None | Some(DEFAULT_AGENT) => DEFAULT_AGENT.to_string(),
@@ -122,7 +121,7 @@ impl<I: Input, O: Output> Runner<I, O> {
         }
 
         // A different agent is requested: stop the current one, then start the new one.
-        self.stop_agent()?;
+        self.stop_agent().await?;
 
         if !self.agents.contains_key(&target) {
             let known: Vec<String> = self.agents.keys().cloned().collect();
@@ -133,7 +132,7 @@ impl<I: Input, O: Output> Runner<I, O> {
         }
         info!(agent = %target, "starting the agent");
         if let Some(agent) = self.agents.get(&target) {
-            agent.start()?;
+            agent.start().await?;
         }
         self.active_agent = Some(target);
         Ok(())
@@ -152,11 +151,11 @@ impl<I: Input, O: Output> Runner<I, O> {
     }
 
     /// Run one task through the agent and finalize it on success, logging the lifecycle.
-    fn process(&mut self, task: &Task) -> Result<(), RunnerError> {
+    async fn process(&mut self, task: &Task) -> Result<(), RunnerError> {
         info!(id = %task.id, "task started");
         let started = Instant::now();
 
-        let result = self.run_task(task);
+        let result = self.run_task(task).await;
         match result {
             Ok(()) => {
                 info!(
@@ -179,14 +178,14 @@ impl<I: Input, O: Output> Runner<I, O> {
 
     /// Run one task: split its override header, select the agent it asks for, build the
     /// prompted copy (header dropped), run it through the agent, then finalize (ADR-010).
-    fn run_task(&mut self, task: &Task) -> Result<(), RunnerError> {
+    async fn run_task(&mut self, task: &Task) -> Result<(), RunnerError> {
         let parsed = header::split_header(&task.content);
-        self.select_agent(parsed.agent.as_deref())?;
+        self.select_agent(parsed.agent.as_deref()).await?;
 
         let content = prompt::prompted_content(&parsed.content, &self.ending);
         let prompted = prompt::write_prompted_file(&task.id, &content)?;
         let instruction = prompt::instruction_for(prompted.path());
-        self.active_agent()?.run(&instruction)?;
+        self.active_agent()?.run(&instruction).await?;
 
         let stem = Path::new(&task.id)
             .file_stem()
@@ -233,10 +232,10 @@ fn format_duration(duration: Duration) -> String {
 }
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
     use std::fs;
     use std::path::Path;
-    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::Mutex;
 
     use crate::adapters::folder_input::{FolderInput, FolderInputConfig};
     use crate::adapters::folder_output::{FolderOutput, FolderOutputConfig};
@@ -247,51 +246,55 @@ mod tests {
     use super::*;
 
     /// Agent stub recording the instructions it received and its start/stop lifecycle
-    /// (shared with the test via `Rc`).
+    /// (shared with the test via `Arc`).
     #[derive(Clone)]
     struct MockAgent {
-        instructions: Rc<RefCell<Vec<String>>>,
-        lifecycle: Rc<RefCell<Vec<&'static str>>>,
+        instructions: Arc<Mutex<Vec<String>>>,
+        lifecycle: Arc<Mutex<Vec<&'static str>>>,
         fail: bool,
     }
 
     impl MockAgent {
         fn new() -> Self {
             Self {
-                instructions: Rc::new(RefCell::new(Vec::new())),
-                lifecycle: Rc::new(RefCell::new(Vec::new())),
+                instructions: Arc::new(Mutex::new(Vec::new())),
+                lifecycle: Arc::new(Mutex::new(Vec::new())),
                 fail: false,
             }
         }
 
         fn failing() -> Self {
             Self {
-                instructions: Rc::new(RefCell::new(Vec::new())),
-                lifecycle: Rc::new(RefCell::new(Vec::new())),
+                instructions: Arc::new(Mutex::new(Vec::new())),
+                lifecycle: Arc::new(Mutex::new(Vec::new())),
                 fail: true,
             }
         }
     }
 
+    #[async_trait::async_trait]
     impl Agent for MockAgent {
-        fn start(&self) -> Result<(), AgentError> {
-            self.lifecycle.borrow_mut().push("start");
+        async fn start(&self) -> Result<(), AgentError> {
+            self.lifecycle.lock().unwrap().push("start");
             Ok(())
         }
 
-        fn stop(&self) -> Result<(), AgentError> {
-            self.lifecycle.borrow_mut().push("stop");
+        async fn stop(&self) -> Result<(), AgentError> {
+            self.lifecycle.lock().unwrap().push("stop");
             Ok(())
         }
 
-        fn run(&self, instruction: &str) -> Result<(), AgentError> {
+        async fn run(&self, instruction: &str) -> Result<(), AgentError> {
             if self.fail {
                 return Err(AgentError::NonZeroExit {
                     command: "mock-agent".to_string(),
                     code: Some(1),
                 });
             }
-            self.instructions.borrow_mut().push(instruction.to_string());
+            self.instructions
+                .lock()
+                .unwrap()
+                .push(instruction.to_string());
             Ok(())
         }
     }
@@ -316,13 +319,14 @@ mod tests {
 
     #[derive(Clone, Default)]
     struct MockOutput {
-        finalized: Rc<RefCell<Finalized>>,
+        finalized: Arc<Mutex<Finalized>>,
     }
 
     impl Output for MockOutput {
         fn finalize(&mut self, task: &Task, artifacts: &[Artifact]) -> Result<(), OutputError> {
             self.finalized
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .push((task.clone(), artifacts.to_vec()));
             Ok(())
         }
@@ -372,8 +376,8 @@ mod tests {
         fs::write(dir.join("tasks").join(name), content).unwrap();
     }
 
-    #[test]
-    fn tasks_are_finalized_with_their_prompted_artifact() {
+    #[tokio::test]
+    async fn tasks_are_finalized_with_their_prompted_artifact() {
         let agent = MockAgent::new();
         let seen = agent.instructions.clone();
         let output = MockOutput::default();
@@ -388,13 +392,13 @@ mod tests {
             true,
             prompt::ending_steps(true, true),
         );
-        runner.run_loop().unwrap();
+        runner.run_loop().await.unwrap();
 
-        assert_eq!(seen.borrow().len(), 2);
-        assert!(seen.borrow()[0].contains("001"));
-        assert!(seen.borrow()[1].contains("002"));
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        assert!(seen.lock().unwrap()[0].contains("001"));
+        assert!(seen.lock().unwrap()[1].contains("002"));
 
-        let finalized = finalized.borrow();
+        let finalized = finalized.lock().unwrap();
         assert_eq!(finalized.len(), 2);
         assert_eq!(finalized[0].0.id, "001-first.md");
         assert_eq!(finalized[1].0.id, "002-second.md");
@@ -407,8 +411,8 @@ mod tests {
         assert!(artifacts[0].content.contains("## Commit changes"));
     }
 
-    #[test]
-    fn tasks_run_in_order_and_are_archived_with_the_folder_adapters() {
+    #[tokio::test]
+    async fn tasks_run_in_order_and_are_archived_with_the_folder_adapters() {
         let dir = tempfile::tempdir().unwrap();
         write_task(dir.path(), "001-first.md", "# first\n");
         write_task(dir.path(), "002-second.md", "# second\n");
@@ -423,11 +427,11 @@ mod tests {
             true,
             prompt::ending_steps(true, true),
         );
-        runner.run_loop().unwrap();
+        runner.run_loop().await.unwrap();
 
-        assert_eq!(seen.borrow().len(), 2);
-        assert!(seen.borrow()[0].contains("001"));
-        assert!(seen.borrow()[1].contains("002"));
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        assert!(seen.lock().unwrap()[0].contains("001"));
+        assert!(seen.lock().unwrap()[1].contains("002"));
 
         let completed = dir.path().join("completed");
         for name in [
@@ -452,8 +456,8 @@ mod tests {
         assert!(prompted.contains("## Commit changes"));
     }
 
-    #[test]
-    fn ending_steps_can_be_disabled() {
+    #[tokio::test]
+    async fn ending_steps_can_be_disabled() {
         let dir = tempfile::tempdir().unwrap();
         write_task(dir.path(), "001-task.md", "# task\n");
 
@@ -465,15 +469,15 @@ mod tests {
             true,
             String::new(),
         );
-        runner.run_loop().unwrap();
+        runner.run_loop().await.unwrap();
 
         let prompted =
             fs::read_to_string(dir.path().join("completed").join("001-task-prompted.md")).unwrap();
         assert_eq!(prompted, "# task\n");
     }
 
-    #[test]
-    fn agent_error_stops_the_loop() {
+    #[tokio::test]
+    async fn agent_error_stops_the_loop() {
         let dir = tempfile::tempdir().unwrap();
         write_task(dir.path(), "001-task.md", "# task\n");
 
@@ -485,7 +489,7 @@ mod tests {
             true,
             prompt::ending_steps(true, true),
         );
-        let err = runner.run_loop().unwrap_err();
+        let err = runner.run_loop().await.unwrap_err();
         assert!(matches!(err, RunnerError::Agent(_)), "{err}");
 
         // The failed task is not finalized and stays in the input folder.
@@ -493,20 +497,20 @@ mod tests {
         assert!(!dir.path().join("completed").exists());
     }
 
-    #[test]
-    fn empty_input_quits_when_configured() {
+    #[tokio::test]
+    async fn empty_input_quits_when_configured() {
         let dir = tempfile::tempdir().unwrap();
         let (input, output) = folder_adapters(dir.path());
         let agent = MockAgent::new();
         let seen = agent.instructions.clone();
 
         let mut runner = runner(Box::new(agent), input, output, true, String::new());
-        runner.run_loop().unwrap();
-        assert!(seen.borrow().is_empty());
+        runner.run_loop().await.unwrap();
+        assert!(seen.lock().unwrap().is_empty());
     }
 
-    #[test]
-    fn default_agent_starts_once_and_stops_on_quit() {
+    #[tokio::test]
+    async fn default_agent_starts_once_and_stops_on_quit() {
         let agent = MockAgent::new();
         let lifecycle = agent.lifecycle.clone();
         let (input, output) = (
@@ -517,14 +521,14 @@ mod tests {
         );
 
         let mut runner = runner(Box::new(agent), input, output, true, String::new());
-        runner.run_loop().unwrap();
+        runner.run_loop().await.unwrap();
 
         // Started exactly once (on the first task) and stopped once when the program quits.
-        assert_eq!(*lifecycle.borrow(), vec!["start", "stop"]);
+        assert_eq!(*lifecycle.lock().unwrap(), vec!["start", "stop"]);
     }
 
-    #[test]
-    fn a_task_header_selects_a_named_agent_and_drops_the_header() {
+    #[tokio::test]
+    async fn a_task_header_selects_a_named_agent_and_drops_the_header() {
         let default = MockAgent::new();
         let default_seen = default.instructions.clone();
         let named = MockAgent::new();
@@ -553,15 +557,15 @@ mod tests {
             true,
             String::new(),
         );
-        runner.run_loop().unwrap();
+        runner.run_loop().await.unwrap();
 
         // The task requesting "fast" ran through the named agent, the plain one through the default.
-        assert_eq!(named_seen.borrow().len(), 1);
-        assert_eq!(default_seen.borrow().len(), 1);
+        assert_eq!(named_seen.lock().unwrap().len(), 1);
+        assert_eq!(default_seen.lock().unwrap().len(), 1);
     }
 
-    #[test]
-    fn switching_to_another_agent_stops_the_current_one_and_starts_the_new() {
+    #[tokio::test]
+    async fn switching_to_another_agent_stops_the_current_one_and_starts_the_new() {
         let default = MockAgent::new();
         let default_lifecycle = default.lifecycle.clone();
         let named = MockAgent::new();
@@ -590,15 +594,15 @@ mod tests {
             true,
             String::new(),
         );
-        runner.run_loop().unwrap();
+        runner.run_loop().await.unwrap();
 
         // Default: started then stopped when swapped; named: started then stopped on quit.
-        assert_eq!(*default_lifecycle.borrow(), vec!["start", "stop"]);
-        assert_eq!(*named_lifecycle.borrow(), vec!["start", "stop"]);
+        assert_eq!(*default_lifecycle.lock().unwrap(), vec!["start", "stop"]);
+        assert_eq!(*named_lifecycle.lock().unwrap(), vec!["start", "stop"]);
     }
 
-    #[test]
-    fn requesting_an_unconfigured_agent_stops_the_loop() {
+    #[tokio::test]
+    async fn requesting_an_unconfigured_agent_stops_the_loop() {
         let default = MockAgent::new();
         let default_lifecycle = default.lifecycle.clone();
         let input = MockInput {
@@ -614,18 +618,18 @@ mod tests {
             true,
             String::new(),
         );
-        let err = runner.run_loop().unwrap_err();
+        let err = runner.run_loop().await.unwrap_err();
         assert!(matches!(err, RunnerError::UnknownAgent { .. }), "{err}");
         // The default agent was never started (the first task requested an unknown one).
         assert!(
-            default_lifecycle.borrow().is_empty(),
+            default_lifecycle.lock().unwrap().is_empty(),
             "{:?}",
-            default_lifecycle.borrow()
+            default_lifecycle.lock().unwrap()
         );
     }
 
-    #[test]
-    fn prompted_copy_drops_the_agent_header() {
+    #[tokio::test]
+    async fn prompted_copy_drops_the_agent_header() {
         let dir = tempfile::tempdir().unwrap();
         write_task(
             dir.path(),
@@ -640,7 +644,7 @@ mod tests {
             true,
             String::new(),
         );
-        runner.run_loop().unwrap();
+        runner.run_loop().await.unwrap();
 
         let prompted =
             fs::read_to_string(dir.path().join("completed").join("001-task-prompted.md")).unwrap();
@@ -648,8 +652,8 @@ mod tests {
         assert!(prompted.contains("# real task"), "{prompted}");
     }
 
-    #[test]
-    fn durations_format_for_logs() {
+    #[tokio::test]
+    async fn durations_format_for_logs() {
         assert_eq!(format_duration(Duration::from_millis(420)), "420ms");
         assert_eq!(format_duration(Duration::from_millis(1300)), "1.3s");
     }

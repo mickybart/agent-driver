@@ -7,15 +7,16 @@ mod logging;
 
 use clap::Parser;
 
-fn main() {
+#[tokio::main]
+async fn main() {
     logging::init();
-    if let Err(err) = run() {
+    if let Err(err) = run().await {
         eprintln!("agent-driver: {err}");
         std::process::exit(1);
     }
 }
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let cli = cli::Cli::parse();
     let config = config::AppConfig::load(&cli.config)?;
 
@@ -36,6 +37,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         config.quit,
         ending,
     );
-    runner.run_loop()?;
+    runner.run_loop().await?;
     Ok(())
 }
