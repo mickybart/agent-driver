@@ -1,0 +1,20 @@
+# Snippet for the `[sandbox]` section of the main config: the `docker` sandbox adapter.
+#
+# Runs the agent command and the pre-setup commands inside an **already running** container
+# of a docker compatible runtime (podman, docker); the container is never started or stopped.
+[sandbox]
+kind = "docker"
+[sandbox.config]
+# Id (or name) of the already running container.
+container = "my-sandbox"
+# Local daemon socket, with a custom path like DOCKER_HOST does on the CLI (e.g. rootless
+# podman). Default: "unix:///var/run/docker.sock".
+socket = "unix:///run/user/1000/podman/podman.sock"
+
+# ... or, instead of the local socket, an ssh tunnel to the daemon host (no local
+# docker/podman needed): the daemon is reached over ssh on the remote host.
+# [sandbox.config.ssh]
+# host = "remote.example.com"   # default: localhost
+# port = 22                     # default: 22
+# user = "agent"
+# key = "/home/agent/.ssh/id_ed25519"   # optional, ssh defaults otherwise

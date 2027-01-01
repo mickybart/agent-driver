@@ -13,6 +13,11 @@ quit = false
 include_verify = true
 include_commit = true
 
+# Warn at startup when no sandbox is configured: the agent then runs with full access to
+# the local resources. Set to false when the program already runs isolated (e.g. inside a
+# container) to silence the warning.
+warn_unsandboxed = true
+
 # Where the tasks come from: the `folder` adapter scans a folder of `*.md` task files.
 [input]
 kind = "folder"
@@ -44,6 +49,25 @@ args = ["--thinking", "high", "{prompt}"]
 # true (default): capture agent stdout and re-log it under the "agent" target.
 # false: discard agent stdout. The agent stderr is always captured and logged as errors.
 capture_stdout = true
+
+# Optional sandbox isolation for the agent commands (ADR-011): highly encouraged, but
+# optional — without it the daemon warns at startup (silence with warn_unsandboxed = false).
+# The `docker` kind runs the agent and pre-setup commands inside an already running container
+# of a docker compatible runtime (podman, docker); the container is never started/stopped.
+#
+# [sandbox]
+# kind = "docker"
+# [sandbox.config]
+# container = "<id or name of the already running container>"
+# # Local daemon socket (custom path, like DOCKER_HOST does on the CLI), e.g. rootless podman:
+# socket = "unix:///run/user/1000/podman/podman.sock"
+# # ... or instead of the local socket, an ssh tunnel to the daemon host (no local
+# # docker/podman needed): bollard runs the daemon forwarder on the remote host via ssh.
+# # [sandbox.config.ssh]
+# # host = "remote.example.com"
+# # port = 22
+# # user = "agent"
+# # key = "/home/agent/.ssh/id_ed25519"   # optional, ssh defaults otherwise
 
 # Named agent alternatives a task can request through its `agent-driver.agent` header (ADR-010).
 # Each `[agents.<name>]` section has the same shape as the default `[agent]` section above; a

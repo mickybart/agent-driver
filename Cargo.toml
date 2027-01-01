@@ -5,7 +5,9 @@ edition = "2024"
 
 [dependencies]
 async-trait = "0.1.96"
+bollard = { version = "0.22.0", features = ["ssh"] }
 clap = { version = "4", features = ["derive"] }
+futures-util = "0.3.34"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 thiserror = "2"

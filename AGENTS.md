@@ -39,4 +39,5 @@ replaces an earlier one, mark the old ADR `Superseded by NNN` and set
 | [008](docs/adr/008-contracts-apart-from-adapters.md) | Contracts defined apart from adapter implementations | Accepted | contracts, adapters |
 | [009](docs/adr/009-adapters-own-configuration.md) | Adapters own their configuration; example configs in `config/` | Accepted | adapter configuration |
 | [010](docs/adr/010-agents-selected-per-task.md) | Agents are selected per task; input/output are fixed at startup | Accepted | agent selection |
+| [011](docs/adr/011-optional-sandbox-via-docker-container.md) | Optional sandbox running the agent in a docker compatible container | Accepted | sandbox, isolation |
 

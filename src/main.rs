@@ -20,13 +20,23 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let cli = cli::Cli::parse();
     let config = config::AppConfig::load(&cli.config)?;
 
+    // Build the sandbox first (ADR-011): running the agent in a sandbox is optional but
+    // highly encouraged, so warn at startup when the agent gets the full local access.
+    let sandbox = adapters::build_sandbox(&config.sandbox)?;
+    if sandbox.is_none() && config.warn_unsandboxed {
+        tracing::warn!(
+            "no sandbox configured: the agent will run with full access to the local \
+             resources (set `warn_unsandboxed = false` to silence this warning)"
+        );
+    }
+
     // Select the adapters from the config: the core only ever sees the contracts (ADR-008).
     // The input/output adapters are fixed at runtime; only the agent can be overridden per
     // task through its header (ADR-010).
     let input = adapters::build_input(&config.input)?;
     let output = adapters::build_output(&config.output)?;
-    let default_agent = adapters::build_agent(&config.agent)?;
-    let named_agents = adapters::build_agents(&config.agents)?;
+    let default_agent = adapters::build_agent(&config.agent, sandbox.clone())?;
+    let named_agents = adapters::build_agents(&config.agents, sandbox)?;
     let ending = core::prompt::ending_steps(config.include_verify, config.include_commit);
 
     let mut runner = core::runner::Runner::new(

@@ -14,6 +14,10 @@ pub enum AgentError {
 
     #[error("'{command}' exited with {code:?}")]
     NonZeroExit { command: String, code: Option<i32> },
+
+    /// The agent command runs through a sandbox (ADR-011) which failed to run it.
+    #[error(transparent)]
+    Sandbox(#[from] crate::contracts::sandbox::SandboxError),
 }
 
 /// Abstraction over an AI coding agent (ADR-003): the daemon core never talks to a specific

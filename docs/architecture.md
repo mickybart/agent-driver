@@ -21,12 +21,14 @@ src/
 │   ├── mod.rs
 │   ├── agent.rs       Agent trait (abstraction over cline / other agents)
 │   ├── input.rs       Task + Input trait (where work items come from)
-│   └── output.rs      Artifact + Output trait (what happens when a task succeeded)
+│   ├── output.rs      Artifact + Output trait (what happens when a task succeeded)
+│   └── sandbox.rs     Sandbox trait (isolation executing the agent commands)
 ├── adapters/          contract implementations, selected by `kind` in the config
-│   ├── mod.rs         build_input / build_output / build_agent factory
+│   ├── mod.rs         build_input / build_output / build_agent / build_sandbox factory
 │   ├── folder_input.rs  Input over a folder of *.md task files (ordered scan)
 │   ├── folder_output.rs Output archiving task files into a completed folder
-│   └── cline_agent.rs Agent running a configured command per task
+│   ├── cline_agent.rs Agent running a configured command per task (locally or sandboxed)
+│   └── docker_sandbox.rs Sandbox executing commands in a docker compatible container
 └── core/              task execution
     ├── mod.rs
     ├── runner.rs      daemon loop: poll input, run agent, finalize output or quit/sleep
@@ -103,6 +105,11 @@ sequenceDiagram
 - **Agent abstraction** — the core never talks to cline directly: it depends on the small
   `Agent` contract; `ClineAgent` is the reference implementation configured via TOML
   (command, args with a `{prompt}` placeholder, optional pre-setup command).
+- **Optional sandbox** — the agent commands (and the pre-setup ones) can run inside an
+  already running container of a docker compatible runtime instead of on the local machine
+  (ADR-011): the `Sandbox` contract is implemented by the `docker` adapter over bollard,
+  reaching the daemon via a local socket (custom path included) or an ssh tunnel. Without
+  a sandbox the daemon warns at startup (`warn_unsandboxed = false` silences it).
 - **Per-task agent selection** — the input/output adapters are fixed at startup, but a task can
   request another agent through its `agent-driver.agent` header (named agents live in the
   `[agents.<name>]` config sections). The `Agent` trait exposes `start`/`stop`: the runner

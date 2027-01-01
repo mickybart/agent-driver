@@ -8,17 +8,20 @@
 //! needs a folder, a GitHub issues adapter would need a repo and a token, ...).
 
 pub mod cline_agent;
+pub mod docker_sandbox;
 pub mod folder_input;
 pub mod folder_output;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
-use crate::config::AdapterSpec;
+use crate::config::{AdapterSpec, SandboxSpec};
 use crate::contracts::agent::Agent;
 use crate::contracts::input::Input;
 use crate::contracts::output::Output;
+use crate::contracts::sandbox::{Sandbox, SandboxError};
 
 /// Build the [`Input`] adapter selected in the main config.
 pub fn build_input(spec: &AdapterSpec) -> Result<Box<dyn Input>, AdapterError> {
@@ -50,12 +53,18 @@ pub fn build_output(spec: &AdapterSpec) -> Result<Box<dyn Output>, AdapterError>
     }
 }
 
-/// Build the [`Agent`] adapter selected in the main config.
-pub fn build_agent(spec: &AdapterSpec) -> Result<Box<dyn Agent>, AdapterError> {
+/// Build the [`Agent`] adapter selected in the main config. `sandbox` (ADR-011) is the
+/// isolation the agent commands run through, if the config enables one.
+pub fn build_agent(
+    spec: &AdapterSpec,
+    sandbox: Option<Arc<dyn Sandbox>>,
+) -> Result<Box<dyn Agent>, AdapterError> {
     match spec.kind.as_str() {
         "cline" => {
             let config = specialized::<cline_agent::ClineAgentConfig>(spec, "agent adapter")?;
-            Ok(Box::new(cline_agent::ClineAgent::new(config)))
+            Ok(Box::new(cline_agent::ClineAgent::with_sandbox(
+                config, sandbox,
+            )))
         }
         _ => Err(AdapterError::UnknownKind {
             role: "agent adapter",
@@ -66,14 +75,43 @@ pub fn build_agent(spec: &AdapterSpec) -> Result<Box<dyn Agent>, AdapterError> {
 }
 
 /// Build the named agent adapters a task can select at runtime (ADR-010), keyed by the name
-/// used in the `agent-driver.agent` task header.
+/// used in the `agent-driver.agent` task header. All of them run through `sandbox` too.
 pub fn build_agents(
     specs: &BTreeMap<String, AdapterSpec>,
+    sandbox: Option<Arc<dyn Sandbox>>,
 ) -> Result<BTreeMap<String, Box<dyn Agent>>, AdapterError> {
     specs
         .iter()
-        .map(|(name, spec)| build_agent(spec).map(|agent| (name.clone(), agent)))
+        .map(|(name, spec)| build_agent(spec, sandbox.clone()).map(|agent| (name.clone(), agent)))
         .collect()
+}
+
+/// Build the [`Sandbox`] selected in the main config, if any (ADR-011): `None` when no
+/// `[sandbox]` section is configured, in which case the agent commands run directly on the
+/// local machine. The connection to the sandbox daemon is established here, so an
+/// unreachable daemon fails fast at startup.
+pub fn build_sandbox(spec: &Option<SandboxSpec>) -> Result<Option<Arc<dyn Sandbox>>, AdapterError> {
+    let Some(spec) = spec else {
+        return Ok(None);
+    };
+    match spec.kind.as_str() {
+        "docker" => {
+            let config = spec
+                .deserialize::<docker_sandbox::DockerSandboxConfig>()
+                .map_err(|source| AdapterError::Config {
+                    role: "sandbox adapter",
+                    kind: spec.kind.clone(),
+                    source: Box::new(source),
+                })?;
+            let sandbox = docker_sandbox::DockerSandbox::connect(config)?;
+            Ok(Some(Arc::new(sandbox) as Arc<dyn Sandbox>))
+        }
+        _ => Err(AdapterError::UnknownKind {
+            role: "sandbox adapter",
+            kind: spec.kind.clone(),
+            supported: "docker",
+        }),
+    }
 }
 
 /// Map the opaque adapter config of `spec` to the adapter's specialized struct.
@@ -105,6 +143,9 @@ pub enum AdapterError {
         #[source]
         source: Box<toml::de::Error>,
     },
+
+    #[error(transparent)]
+    Sandbox(#[from] SandboxError),
 
     #[error(transparent)]
     Input(#[from] crate::contracts::input::InputError),
@@ -151,7 +192,7 @@ mod tests {
     #[test]
     fn builds_the_cline_agent_adapter() {
         let spec = spec("cline", "[config]\ncommand = \"cline\"\n");
-        assert!(build_agent(&spec).is_ok());
+        assert!(build_agent(&spec, None).is_ok());
     }
 
     #[test]
@@ -159,7 +200,7 @@ mod tests {
         let mut specs = BTreeMap::new();
         specs.insert("fast".to_string(), spec("cline", ""));
         specs.insert("thorough".to_string(), spec("cline", ""));
-        let agents = build_agents(&specs).unwrap();
+        let agents = build_agents(&specs, None).unwrap();
         assert_eq!(agents.len(), 2);
         assert!(agents.contains_key("fast"));
         assert!(agents.contains_key("thorough"));
@@ -176,7 +217,7 @@ mod tests {
             Err(AdapterError::UnknownKind { .. })
         ));
         assert!(matches!(
-            build_agent(&spec("nope", "")),
+            build_agent(&spec("nope", ""), None),
             Err(AdapterError::UnknownKind { .. })
         ));
     }
@@ -185,8 +226,44 @@ mod tests {
     fn invalid_adapter_config_is_an_error() {
         let spec = spec("cline", "[config]\nnope = 1\n");
         assert!(matches!(
-            build_agent(&spec),
+            build_agent(&spec, None),
             Err(AdapterError::Config { .. })
+        ));
+    }
+
+    #[test]
+    fn no_sandbox_spec_builds_no_sandbox() {
+        assert!(build_sandbox(&None).unwrap().is_none());
+    }
+
+    #[test]
+    fn unknown_sandbox_kind_is_an_error() {
+        let sandbox: SandboxSpec = toml::from_str("kind = \"garden\"\n").unwrap();
+        assert!(matches!(
+            build_sandbox(&Some(sandbox)),
+            Err(AdapterError::UnknownKind { kind, .. }) if kind == "garden"
+        ));
+    }
+
+    #[test]
+    fn docker_sandbox_with_invalid_config_is_an_error() {
+        // The `container` field is required: a config without it fails the mapping.
+        let sandbox: SandboxSpec = toml::from_str("kind = \"docker\"\n").unwrap();
+        assert!(matches!(
+            build_sandbox(&Some(sandbox)),
+            Err(AdapterError::Config { .. })
+        ));
+    }
+
+    #[test]
+    fn docker_sandbox_with_unreachable_daemon_is_an_error() {
+        let sandbox: SandboxSpec = toml::from_str(
+            "kind = \"docker\"\n[config]\ncontainer = \"abc\"\nsocket = \"unix:///tmp/definitely-missing.sock\"\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            build_sandbox(&Some(sandbox)),
+            Err(AdapterError::Sandbox(_))
         ));
     }
 }

@@ -109,6 +109,39 @@ the requested agent (each agent is started once and reused across tasks). Agents
 on the first task and stopped when the program quits. See ADR-010 in
 [`docs/adr/`](docs/adr/).
 
+## Sandbox (recommended)
+
+By default the agent runs directly on the machine with full access to the local resources,
+and the daemon warns about it at startup. Running the agent in a sandbox — an already
+running container of a docker compatible runtime (podman, docker) — is highly encouraged:
+the agent command and its pre-setup commands are then executed inside the container, with
+their output captured and logged as usual.
+
+The sandbox is enabled by a `[sandbox]` section (`kind = "docker"`, same shape as the other
+adapters). It reaches the daemon either over a local socket — with a custom path, like the
+rootless podman one — or through an ssh tunnel to a remote daemon host (no local
+docker/podman needed):
+
+```toml
+[sandbox]
+kind = "docker"
+[sandbox.config]
+container = "<id or name of the already running container>"
+socket = "unix:///run/user/1000/podman/podman.sock"
+
+# ... or, instead of the local socket, an ssh tunnel to the daemon host:
+# [sandbox.config.ssh]
+# host = "remote.example.com"
+# port = 22
+# user = "agent"
+# key = "/home/agent/.ssh/id_ed25519"   # optional, ssh defaults otherwise
+```
+
+The container must be **already running**: the sandbox only executes commands in it, it
+never starts or stops containers. When no sandbox is configured, the daemon warns at
+startup; set `warn_unsandboxed = false` to silence it (e.g. when the program itself already
+runs inside a container). See ADR-011 in [`docs/adr/`](docs/adr/).
+
 ## Logging
 
 Logs are controlled with the standard `RUST_LOG` environment variable; when unset, the default

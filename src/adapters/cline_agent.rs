@@ -1,5 +1,11 @@
 //! The `cline` agent adapter: the reference [`Agent`] implementation running a configured
 //! command as a separate async process and waiting for its completion (ADR-003).
+//!
+//! When a sandbox is configured (ADR-011), the command and the pre-setup commands are
+//! executed inside the sandbox container instead of as local processes; the output is
+//! captured and logged the same way either way.
+
+use std::sync::Arc;
 
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -9,6 +15,7 @@ use std::process::{ExitStatus, Stdio};
 use serde::Deserialize;
 
 use crate::contracts::agent::{Agent, AgentError};
+use crate::contracts::sandbox::Sandbox;
 
 /// Specialized configuration of the `cline` agent adapter, mapped from the opaque
 /// `[agent.config]` section of the main config at startup.
@@ -71,26 +78,33 @@ impl Default for ClineAgentConfig {
     }
 }
 
-/// Runs the configured agent command (cline by default) in its own process.
+/// Runs the configured agent command (cline by default) in its own process, or inside a
+/// sandbox container when one is configured (ADR-011).
 pub struct ClineAgent {
     config: ClineAgentConfig,
+    /// Isolation sandbox executing the commands, if the main config enables one.
+    sandbox: Option<Arc<dyn Sandbox>>,
 }
 
 impl ClineAgent {
+    /// Build the agent running its commands directly on the local machine (no sandbox).
+    #[cfg(test)]
     pub fn new(config: ClineAgentConfig) -> Self {
-        Self { config }
+        Self::with_sandbox(config, None)
     }
 
-    /// Build the agent command, replacing the `{prompt}` placeholder in the args.
-    fn build(&self, instruction: &str) -> Command {
-        let args = self
-            .config
+    /// Build the agent running its commands through `sandbox` when one is given.
+    pub fn with_sandbox(config: ClineAgentConfig, sandbox: Option<Arc<dyn Sandbox>>) -> Self {
+        Self { config, sandbox }
+    }
+
+    /// The agent args with the `{prompt}` placeholder replaced by the instruction.
+    fn resolved_args(&self, instruction: &str) -> Vec<String> {
+        self.config
             .args
             .iter()
-            .map(|arg| arg.replace("{prompt}", instruction));
-        let mut command = Command::new(&self.config.command);
-        command.args(args);
-        command
+            .map(|arg| arg.replace("{prompt}", instruction))
+            .collect()
     }
 }
 
@@ -98,8 +112,17 @@ impl ClineAgent {
 impl Agent for ClineAgent {
     async fn start(&self) -> Result<(), AgentError> {
         // Run the pre-setup commands in order, stopping at the first failure: they prepare
-        // the agent (e.g. authentication) before any task reaches it.
+        // the agent (e.g. authentication) before any task reaches it. Inside a sandbox they
+        // run in the container too, with their output captured and logged (no inherited
+        // stdio there), like the local execution.
         for entry in &self.config.pre_setup_commands {
+            if let Some(sandbox) = &self.sandbox {
+                sandbox
+                    .exec(&entry.command, &entry.args, true)
+                    .await
+                    .map_err(AgentError::Sandbox)?;
+                continue;
+            }
             let status = Command::new(&entry.command)
                 .args(&entry.args)
                 .status()
@@ -116,7 +139,18 @@ impl Agent for ClineAgent {
     }
 
     async fn run(&self, instruction: &str) -> Result<(), AgentError> {
-        let mut command = self.build(instruction);
+        let args = self.resolved_args(instruction);
+        if let Some(sandbox) = &self.sandbox {
+            // The sandbox executes the command inside the container and logs its output
+            // under the "agent" target, honoring the same stdout capture flag.
+            return sandbox
+                .exec(&self.config.command, &args, self.config.capture_stdout)
+                .await
+                .map_err(AgentError::Sandbox);
+        }
+
+        let mut command = Command::new(&self.config.command);
+        command.args(args);
         // The stderr is always captured so failures can be logged as errors; the stdout
         // is only captured when `capture_stdout` is on, otherwise it goes to /dev/null.
         command.stderr(Stdio::piped());
@@ -176,6 +210,7 @@ fn check_status(status: ExitStatus, command: &str) -> Result<(), AgentError> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::sync::Mutex;
 
     use super::*;
 
@@ -307,5 +342,94 @@ mod tests {
         );
         assert!(config.capture_stdout);
         assert!(config.pre_setup_commands.is_empty());
+    }
+
+    /// Sandbox stub recording the commands it was asked to run, with a canned failure.
+    #[derive(Clone)]
+    struct MockSandbox {
+        calls: Arc<Mutex<Vec<Vec<String>>>>,
+        fail: bool,
+    }
+
+    impl MockSandbox {
+        fn new() -> Self {
+            Self {
+                calls: Arc::new(Mutex::new(Vec::new())),
+                fail: false,
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::contracts::sandbox::Sandbox for MockSandbox {
+        async fn exec(
+            &self,
+            command: &str,
+            args: &[String],
+            _capture_stdout: bool,
+        ) -> Result<(), crate::contracts::sandbox::SandboxError> {
+            let mut call = vec![command.to_string()];
+            call.extend(args.iter().cloned());
+            self.calls.lock().unwrap().push(call);
+            if self.fail {
+                return Err(crate::contracts::sandbox::SandboxError::NonZeroExit {
+                    command: command.to_string(),
+                    code: Some(5),
+                });
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn with_a_sandbox_the_run_goes_through_the_sandbox() {
+        let sandbox = MockSandbox::new();
+        let calls = sandbox.calls.clone();
+        let agent = ClineAgent::with_sandbox(sh(&["-c", "echo {prompt}"]), Some(Arc::new(sandbox)));
+        agent.run("do the thing").await.unwrap();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![vec!["/bin/sh", "-c", "echo do the thing"]]
+        );
+    }
+
+    #[tokio::test]
+    async fn sandbox_failures_are_reported_as_agent_errors() {
+        let agent = ClineAgent::with_sandbox(
+            sh(&["{prompt}"]),
+            Some(Arc::new(MockSandbox {
+                calls: Arc::new(Mutex::new(Vec::new())),
+                fail: true,
+            })),
+        );
+        let err = agent.run("anything").await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AgentError::Sandbox(crate::contracts::sandbox::SandboxError::NonZeroExit {
+                    code: Some(5),
+                    ..
+                })
+            ),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn with_a_sandbox_the_pre_setup_commands_run_in_the_sandbox() {
+        let sandbox = MockSandbox::new();
+        let calls = sandbox.calls.clone();
+        let config = ClineAgentConfig {
+            pre_setup_commands: vec![PreSetupCommand {
+                command: "login".to_string(),
+                args: vec!["--token".to_string()],
+            }],
+            ..ClineAgentConfig::default()
+        };
+        ClineAgent::with_sandbox(config, Some(Arc::new(sandbox)))
+            .start()
+            .await
+            .unwrap();
+        assert_eq!(*calls.lock().unwrap(), vec![vec!["login", "--token"]]);
     }
 }

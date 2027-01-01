@@ -34,6 +34,17 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub include_commit: bool,
 
+    /// Warn at startup when no sandbox is enabled: the agent then runs directly on the
+    /// machine with full access to the local resources. Set to `false` when the program
+    /// already runs isolated (e.g. inside a container) to silence the warning.
+    #[serde(default = "default_true")]
+    pub warn_unsandboxed: bool,
+
+    /// Sandbox isolation executing the agent commands (ADR-011): optional but highly
+    /// encouraged. Its presence enables the sandbox; without it the agents run directly.
+    #[serde(default)]
+    pub sandbox: Option<SandboxSpec>,
+
     /// Adapter providing the work items (ADR-008).
     pub input: AdapterSpec,
 
@@ -77,6 +88,28 @@ fn empty_table() -> toml::Value {
 
 impl AdapterSpec {
     /// Map the opaque adapter config to the adapter's specialized struct.
+    pub fn deserialize<T: DeserializeOwned>(&self) -> Result<T, toml::de::Error> {
+        self.config.clone().try_into()
+    }
+}
+
+/// Selection of a sandbox solution plus its opaque configuration (ADR-011): same shape as
+/// [`AdapterSpec`] (a `kind` and an opaque `config` table), because the sandbox is itself
+/// selected by kind (only docker compatible runtimes for now) and configured by its own
+/// adapter at runtime.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxSpec {
+    /// Sandbox solution to instantiate (e.g. `docker` for docker/podman compatible ones).
+    pub kind: String,
+
+    /// Sandbox-specific configuration, mapped by the sandbox adapter itself at runtime.
+    #[serde(default = "empty_table")]
+    pub config: toml::Value,
+}
+
+impl SandboxSpec {
+    /// Map the opaque sandbox config to the sandbox adapter's specialized struct.
     pub fn deserialize<T: DeserializeOwned>(&self) -> Result<T, toml::de::Error> {
         self.config.clone().try_into()
     }
@@ -161,6 +194,79 @@ kind = \"cline\"
         let config = AppConfig::load(&write_config(dir.path(), content)).unwrap();
         assert!(!config.quit);
         assert!(config.include_verify && config.include_commit);
+    }
+
+    #[test]
+    fn sandbox_is_absent_and_warning_is_on_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = AppConfig::load(&write_config(dir.path(), FULL_CONFIG)).unwrap();
+        assert!(config.sandbox.is_none());
+        assert!(config.warn_unsandboxed);
+    }
+
+    #[test]
+    fn sandbox_section_maps_kind_and_opaque_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = "\
+warn_unsandboxed = false
+
+[sandbox]
+kind = \"docker\"
+[sandbox.config]
+container = \"abc123\"
+socket = \"unix:///run/user/1000/podman/podman.sock\"
+
+[input]
+kind = \"folder\"
+[input.config]
+folder = \"./tasks\"
+
+[output]
+kind = \"folder\"
+[output.config]
+tasks = \"./tasks\"
+completed = \"./completed\"
+
+[agent]
+kind = \"cline\"
+";
+        let config = AppConfig::load(&write_config(dir.path(), content)).unwrap();
+        assert!(!config.warn_unsandboxed);
+        let sandbox = config.sandbox.unwrap();
+        assert_eq!(sandbox.kind, "docker");
+        let docker = sandbox
+            .deserialize::<crate::adapters::docker_sandbox::DockerSandboxConfig>()
+            .unwrap();
+        assert_eq!(docker.container, "abc123");
+        assert_eq!(docker.socket, "unix:///run/user/1000/podman/podman.sock");
+        assert!(docker.ssh.is_none());
+    }
+
+    #[test]
+    fn sandbox_unknown_kind_is_kepped_and_rejected_at_build_time() {
+        // The main config stays kind-agnostic: an unknown sandbox kind only fails when the
+        // sandbox is built, not when the config is parsed.
+        let dir = tempfile::tempdir().unwrap();
+        let content = "\
+[sandbox]
+kind = \"garden\"
+
+[input]
+kind = \"folder\"
+[input.config]
+folder = \"./tasks\"
+
+[output]
+kind = \"folder\"
+[output.config]
+tasks = \"./tasks\"
+completed = \"./completed\"
+
+[agent]
+kind = \"cline\"
+";
+        let config = AppConfig::load(&write_config(dir.path(), content)).unwrap();
+        assert_eq!(config.sandbox.unwrap().kind, "garden");
     }
 
     #[test]
