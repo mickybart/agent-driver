@@ -56,7 +56,7 @@ impl Harness {
                  [agent.config]\n\
                  command = \"{mock}\"\n\
                  args = [\"--thinking\", \"high\", \"{{prompt}}\"]\n\
-                 pre_setup_command = \"echo pre-setup >> {log}\"\n",
+                 pre_setup_commands = [{{ command = \"sh\", args = [\"-c\", \"echo pre-setup >> {log}\"] }}]\n",
                 tasks = dir.path().join("tasks").display(),
                 completed = dir.path().join("completed").display(),
                 mock = mock.display(),

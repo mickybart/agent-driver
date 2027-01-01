@@ -133,7 +133,7 @@ fn e2e_setup_copies_the_fixtures_and_updates_the_config() {
     assert!(config.contains("quit = true"));
     assert!(config.contains("kind = \"cline\""));
     assert!(config.contains("--thinking") && config.contains("\"low\""));
-    assert!(!config.contains("pre_setup_command ="), "{config}");
+    assert!(!config.contains("pre_setup_commands ="), "{config}");
 }
 
 /// The real e2e run: the daemon drives the real cline CLI through the three ordered tasks and

@@ -27,7 +27,7 @@ kind = "folder"
 tasks = "{input}"
 completed = "{output}"
 
-# The real cline agent, thinking set to low. No pre_setup_command: the e2e test expects
+# The real cline agent, thinking set to low. No pre_setup_commands: the e2e test expects
 # cline to be already configured to support it.
 [agent]
 kind = "cline"

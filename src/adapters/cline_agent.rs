@@ -21,13 +21,26 @@ pub struct ClineAgentConfig {
     #[serde(default = "default_agent_args")]
     pub args: Vec<String>,
 
-    /// Optional shell command run once before the first task (e.g. agent authentication).
-    pub pre_setup_command: Option<String>,
+    /// Commands run in order before the first task (e.g. agent authentication).
+    #[serde(default)]
+    pub pre_setup_commands: Vec<PreSetupCommand>,
 
     /// Capture agent stdout and log it (instead of discarding it). The agent stderr is
     /// always captured and logged as errors, this flag only controls the stdout logging.
     #[serde(default = "default_true")]
     pub capture_stdout: bool,
+}
+
+/// One pre-setup entry, using the same shape as the agent's own `command`/`args`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreSetupCommand {
+    /// Binary to run (e.g. `cline`).
+    pub command: String,
+
+    /// Arguments passed to the command.
+    #[serde(default)]
+    pub args: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -50,7 +63,7 @@ impl Default for ClineAgentConfig {
         Self {
             command: default_agent_command(),
             args: default_agent_args(),
-            pre_setup_command: None,
+            pre_setup_commands: Vec::new(),
             capture_stdout: true,
         }
     }
@@ -81,18 +94,16 @@ impl ClineAgent {
 
 impl Agent for ClineAgent {
     fn start(&self) -> Result<(), AgentError> {
-        match &self.config.pre_setup_command {
-            Some(script) => {
-                // Run the pre-setup through a shell so users can write it like a terminal line.
-                let status = Command::new("sh")
-                    .arg("-c")
-                    .arg(script)
-                    .status()
-                    .map_err(AgentError::Spawn)?;
-                check_status(status, "agent pre-setup command")
-            }
-            None => Ok(()),
+        // Run the pre-setup commands in order, stopping at the first failure: they prepare
+        // the agent (e.g. authentication) before any task reaches it.
+        for entry in &self.config.pre_setup_commands {
+            let status = Command::new(&entry.command)
+                .args(&entry.args)
+                .status()
+                .map_err(AgentError::Spawn)?;
+            check_status(status, &entry.command)?;
         }
+        Ok(())
     }
 
     // ClineAgent keeps no state between tasks, so stopping it does nothing.
@@ -217,19 +228,44 @@ mod tests {
     }
 
     #[test]
-    fn start_runs_the_pre_setup_command() {
+    fn start_runs_the_pre_setup_commands_in_order() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("prepared");
+        let order = dir.path().join("order.txt");
         let config = ClineAgentConfig {
-            pre_setup_command: Some(format!("touch {}", marker.display())),
+            pre_setup_commands: vec![
+                PreSetupCommand {
+                    command: "/bin/sh".to_string(),
+                    args: vec![
+                        "-c".to_string(),
+                        format!("echo first >> {}", order.display()),
+                    ],
+                },
+                PreSetupCommand {
+                    command: "touch".to_string(),
+                    args: vec![marker.display().to_string()],
+                },
+                PreSetupCommand {
+                    command: "/bin/sh".to_string(),
+                    args: vec![
+                        "-c".to_string(),
+                        format!("echo second >> {}", order.display()),
+                    ],
+                },
+            ],
             ..ClineAgentConfig::default()
         };
         ClineAgent::new(config).start().unwrap();
         assert!(marker.exists());
+        assert_eq!(
+            fs::read_to_string(order).unwrap(),
+            "first\nsecond\n",
+            "pre-setup commands must run in list order"
+        );
     }
 
     #[test]
-    fn start_without_pre_setup_is_ok() {
+    fn start_without_pre_setup_commands_is_ok() {
         ClineAgent::new(ClineAgentConfig::default())
             .start()
             .unwrap();
@@ -243,7 +279,10 @@ mod tests {
     #[test]
     fn failing_pre_setup_is_reported() {
         let config = ClineAgentConfig {
-            pre_setup_command: Some("exit 7".to_string()),
+            pre_setup_commands: vec![PreSetupCommand {
+                command: "/bin/sh".to_string(),
+                args: vec!["-c".to_string(), "exit 7".to_string()],
+            }],
             ..ClineAgentConfig::default()
         };
         let err = ClineAgent::new(config).start().unwrap_err();
@@ -262,6 +301,6 @@ mod tests {
             ["--thinking", "high", "{prompt}"].map(String::from)
         );
         assert!(config.capture_stdout);
-        assert_eq!(config.pre_setup_command, None);
+        assert!(config.pre_setup_commands.is_empty());
     }
 }
