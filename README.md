@@ -153,6 +153,8 @@ doing. Each task logs when it starts and when it finishes, with its duration.
 
 - [docs/architecture.md](docs/architecture.md) — architecture overview with diagrams
 - [docs/adr/](docs/adr/) — architecture decision records, one file per decision
+- [docs/sandbox-guide/](docs/sandbox-guide/) — practical sandbox guide: setup, configuration,
+  ssh tunnel, testing and troubleshooting
 - [AGENTS.md](AGENTS.md) — instructions and ADR index for AI agents working on this codebase
 
 ## Development
