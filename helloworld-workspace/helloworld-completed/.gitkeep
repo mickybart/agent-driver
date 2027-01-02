@@ -1,0 +1,6 @@
+</parameter>
+</function>
+</tool_call><tool_call>
+<function=run_commands>
+<parameter=commands>
+["cat /workspace/agent-driver/.gitignore"]

@@ -155,6 +155,9 @@ doing. Each task logs when it starts and when it finishes, with its duration.
 - [docs/adr/](docs/adr/) — architecture decision records, one file per decision
 - [docs/sandbox-guide/](docs/sandbox-guide/) — practical sandbox guide: setup, configuration,
   ssh tunnel, testing and troubleshooting
+- [docs/helloworld-guide/](docs/helloworld-guide/) — step-by-step hello world example: copy the
+  example workspace, start the container, run agent-driver through the real cline agent and
+  explore the results
 - [AGENTS.md](AGENTS.md) — instructions and ADR index for AI agents working on this codebase
 
 ## Development

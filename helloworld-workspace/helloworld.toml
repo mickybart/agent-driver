@@ -1,0 +1,44 @@
+# Helloworld configuration for agent-driver.
+#
+# Everything in the helloworld guide runs *inside the container* started in the setup step:
+# the daemon, the cline agent and the tasks all live under /workspace, which is your copy
+# of the helloworld-workspace folder mounted at /workspace in the container.
+
+# The helloworld run is finite: quit as soon as the task list is drained.
+quit = true
+
+# Each task prompt ends with the verification and the git commit instructions.
+include_verify = true
+include_commit = true
+
+# The daemon already runs isolated inside the container: no sandbox section is needed, so
+# silence the "no sandbox configured" startup warning.
+warn_unsandboxed = false
+
+# The tasks come from the helloworld-plan folder of the workspace (input).
+[input]
+kind = "folder"
+[input.config]
+folder = "/workspace/helloworld-plan"
+
+# Completed tasks (and their prompted copies) are archived into helloworld-completed (output).
+[output]
+kind = "folder"
+[output.config]
+tasks = "/workspace/helloworld-plan"
+completed = "/workspace/helloworld-completed"
+
+# The real cline agent, thinking set to low.
+[agent]
+kind = "cline"
+[agent.config]
+command = "cline"
+args = ["--thinking", "low", "{prompt}"]
+
+# Commands run in order before the first task: authenticate cline against the local model
+# server, then set the git identity used for the per-task commits.
+pre_setup_commands = [
+  { command = "cline", args = ["auth", "-p", "openai", "-k", "guest", "-m", "hf:ManniX-ITA/Qwen4-27B-A3B-Coder-GGUF/Qwen4-27B-A3B-Coder-IQ4_XS.gguf", "-b", "http://127.0.0.1:10100/inference/v1"] },
+  { command = "git", args = ["config", "--global", "user.name", "demo"] },
+  { command = "git", args = ["config", "--global", "user.email", "demo@example.com"] },
+]
