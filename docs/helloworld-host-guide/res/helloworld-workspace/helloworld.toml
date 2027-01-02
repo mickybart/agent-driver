@@ -1,0 +1,53 @@
+# Helloworld configuration for agent-driver — *host* variant.
+#
+# Here agent-driver runs on your machine (the host) while the cline agent executes inside the
+# sandbox container started in the setup step: that container sees your copy of the workspace
+# mounted at /workspace, which is the view the tasks use.
+#
+# The workspace paths below are read and moved by the daemon *on your machine*, relative to
+# the folder you launch the program from (see run.md).
+
+# The helloworld run is finite: quit as soon as the task list is drained.
+quit = true
+
+# Each task prompt ends with the verification and the git commit instructions.
+include_verify = true
+include_commit = true
+
+# The agent (cline) and the pre-setup commands below run isolated inside the sandbox container
+# started in the setup step: the daemon drives them through your podman socket. Replace 1000
+# by your own user id (`id -u`) if it is different.
+[sandbox]
+kind = "docker"
+[sandbox.config]
+container = "helloworld-agent"
+socket = "unix:///run/user/1000/podman/podman.sock"
+
+# The tasks come from the helloworld-plan folder of the workspace (input).
+[input]
+kind = "folder"
+[input.config]
+folder = "helloworld-workspace/helloworld-plan"
+
+# Completed tasks (and their prompted copies) are archived into helloworld-completed (output).
+[output]
+kind = "folder"
+[output.config]
+tasks = "helloworld-workspace/helloworld-plan"
+completed = "helloworld-workspace/helloworld-completed"
+
+# The real cline agent, thinking set to low.
+[agent]
+kind = "cline"
+[agent.config]
+command = "cline"
+args = ["--thinking", "low", "{prompt}"]
+
+# Commands run in order before the first task, inside the sandbox container: authenticate
+# cline against the local model server, then set the git identity used for the per-task
+# commits.
+pre_setup_commands = [
+  { command = "cline", args = ["auth", "-p", "openai", "-k", "guest", "-m", "hf:ManniX-ITA/Qwen4-27B-A3B-Coder-GGUF/Qwen4-27B-A3B-Coder-IQ4_XS.gguf", "-b", "http://127.0.0.1:10100/inference/v1"] },
+  { command = "git", args = ["config", "--global", "user.name", "demo"] },
+  { command = "git", args = ["config", "--global", "user.email", "demo@example.com"] },
+]
