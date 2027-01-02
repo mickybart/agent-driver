@@ -1,6 +1,6 @@
-# Custom greeting name in hello-e2e
+# Custom greeting name in helloworld
 
-In the `hello-e2e` project located at `/workspace/hello-e2e`:
+In the `helloworld` project located at `/workspace/helloworld`:
 
 - Support a custom name to replace `Hello, world!` with `Hello, <name>!`.
 - The name is an optional parameter on the command line and defaults to `world`.

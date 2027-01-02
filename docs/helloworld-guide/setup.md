@@ -2,15 +2,16 @@
 
 ## 1. Copy the example workspace
 
-The example workspace lives in the agent-driver source folder, under `helloworld-workspace/`.
-**Copy it somewhere else first** (next to the source folder): the run *moves* files around
-inside the workspace (tasks leave `helloworld-plan` as they complete), so the original example
-should stay untouched.
+The example workspace lives in the agent-driver source folder, under
+`docs/helloworld-guide/res/helloworld-workspace/` (the `res/` folder holds the resources of
+the guide). **Copy it somewhere else first** (next to the source folder): the run *moves* files
+around inside the workspace (tasks leave `helloworld-plan` as they complete), so the original
+example should stay untouched.
 
 In a terminal, from the folder that **contains** the `agent-driver` source folder:
 
 ```sh
-cp -r agent-driver/helloworld-workspace helloworld-workspace
+cp -r agent-driver/docs/helloworld-guide/res/helloworld-workspace helloworld-workspace
 ```
 
 You now have, next to `agent-driver/`:

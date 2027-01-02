@@ -2,7 +2,7 @@
 
 ## What you have
 
-- `helloworld-workspace/hello-e2e` (at `/workspace/hello-e2e` inside the container): the Rust
+- `helloworld-workspace/helloworld` (at `/workspace/helloworld` inside the container): the Rust
   project built by the 3 tasks — a hello world program, its documentation (`README.md`,
   `AGENTS.md`), and an optional name command line option.
 - `helloworld-workspace/helloworld-completed/`: the archive of the tasks (see below).
@@ -13,7 +13,7 @@
 Inside the container (or anywhere with cargo):
 
 ```sh
-cd /workspace/hello-e2e
+cd /workspace/helloworld
 cargo run                  # prints: Hello, world!
 cargo run -- --help        # shows how to greet by name
 ```
@@ -28,7 +28,7 @@ The config asks the agent to commit at the end of every task, so the project hol
 per task**:
 
 ```sh
-cd /workspace/hello-e2e
+cd /workspace/helloworld
 git log --oneline          # one line per task
 git show <id>              # what a given task changed
 ```
@@ -38,7 +38,7 @@ git show <id>              # what a given task changed
 Completed tasks are **moved** (never deleted) out of the input folder into
 `helloworld-completed` — that is why `helloworld-plan` ends up empty. It holds, for each task:
 
-- the **original task** (`001-create-hello-e2e.md`, ...) — the instruction as written;
-- its **prompted copy** (`001-create-hello-e2e-prompted.md`, ...) — the exact text handed to
+- the **original task** (`001-create-helloworld.md`, ...) — the instruction as written;
+- its **prompted copy** (`001-create-helloworld-prompted.md`, ...) — the exact text handed to
   the agent: the task extended with the *ending steps* (verify the work, commit it) that the
   config appends (`include_verify` / `include_commit`).
